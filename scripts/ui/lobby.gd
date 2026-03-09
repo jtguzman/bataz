@@ -13,6 +13,7 @@ var _music: AudioStreamPlayer
 var _active: bool = true  # set false when leaving screen to stop all loops
 var _ui_card: PanelContainer  # the center card panel (fades in)
 var _howto_overlay: Control = null
+var _main_buttons: Array[Control] = []  # nodes hidden when online panel is shown
 
 const SCREEN_W := 1152.0
 const SCREEN_H := 648.0
@@ -37,8 +38,8 @@ func _ready() -> void:
 	_spawn_capybaras()
 	_build_ui()
 	_start_music()
-	NetworkManager.game_created.connect(_on_game_created)
-	NetworkManager.game_joined.connect(_on_game_joined)
+	NetworkManager.room_created.connect(_on_room_created)
+	NetworkManager.game_start.connect(_on_game_start)
 	NetworkManager.join_failed.connect(_on_join_failed)
 	NetworkManager.connected.connect(_on_connected)
 	# Fade in the UI card after 1 second
@@ -230,6 +231,7 @@ func _build_ui() -> void:
 	local_btn.add_theme_font_size_override("font_size", 22)
 	local_btn.pressed.connect(_on_local_btn_pressed)
 	center.add_child(local_btn)
+	_main_buttons.append(local_btn)
 
 	# Online play button
 	var online_btn := Button.new()
@@ -239,8 +241,11 @@ func _build_ui() -> void:
 	online_btn.add_theme_font_size_override("font_size", 22)
 	online_btn.pressed.connect(_on_online_btn_pressed)
 	center.add_child(online_btn)
+	_main_buttons.append(online_btn)
 
-	center.add_child(HSeparator.new())
+	var sep_howto := HSeparator.new()
+	center.add_child(sep_howto)
+	_main_buttons.append(sep_howto)
 
 	# How to Play button
 	var howto_btn := Button.new()
@@ -250,6 +255,17 @@ func _build_ui() -> void:
 	howto_btn.add_theme_font_size_override("font_size", 18)
 	howto_btn.pressed.connect(_on_howto_btn_pressed)
 	center.add_child(howto_btn)
+	_main_buttons.append(howto_btn)
+
+	# Settings button
+	var settings_btn := Button.new()
+	settings_btn.text = "Settings"
+	settings_btn.custom_minimum_size = Vector2(320, 56)
+	settings_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	settings_btn.add_theme_font_size_override("font_size", 18)
+	settings_btn.pressed.connect(_on_settings_btn_pressed)
+	center.add_child(settings_btn)
+	_main_buttons.append(settings_btn)
 
 	center.add_child(HSeparator.new())
 
@@ -258,6 +274,15 @@ func _build_ui() -> void:
 	_online_panel.visible = false
 	_online_panel.add_theme_constant_override("separation", 10)
 	center.add_child(_online_panel)
+
+	# Back button inside online panel
+	var back_btn := Button.new()
+	back_btn.text = "← Back"
+	back_btn.custom_minimum_size = Vector2(120, 44)
+	back_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	back_btn.add_theme_font_size_override("font_size", 16)
+	back_btn.pressed.connect(_on_back_btn_pressed)
+	_online_panel.add_child(back_btn)
 
 	_status_label = Label.new()
 	_status_label.text = ""
@@ -291,9 +316,9 @@ func _build_ui() -> void:
 	_online_panel.add_child(join_row)
 
 	_join_code_input = LineEdit.new()
-	_join_code_input.placeholder_text = "Enter code (e.g. ABC123)"
+	_join_code_input.placeholder_text = "Enter room code (e.g. AB3Z)"
 	_join_code_input.custom_minimum_size = Vector2(200, 52)
-	_join_code_input.max_length = 6
+	_join_code_input.max_length = 4
 	join_row.add_child(_join_code_input)
 
 	var join_btn := Button.new()
@@ -316,48 +341,137 @@ func _on_local_btn_pressed() -> void:
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
 
 func _on_online_btn_pressed() -> void:
+	for btn in _main_buttons:
+		btn.visible = false
 	_online_panel.visible = true
-	_status_label.text = "Connecting…"
+	_status_label.text = ""
+
+func _on_back_btn_pressed() -> void:
+	_online_panel.visible = false
+	_status_label.text = ""
+	_join_code_display.visible = false
+	_waiting_label.text = ""
+	_join_code_input.text = ""
+	for btn in _main_buttons:
+		btn.visible = true
 
 func _on_create_game_pressed() -> void:
 	if not NetworkManager.is_online:
 		NetworkManager.connect_online()
 		_status_label.text = "Connecting…"
 	else:
-		NetworkManager._client.create_game()
+		NetworkManager.create_room()
 
 func _on_join_game_pressed() -> void:
 	var code := _join_code_input.text.strip_edges().to_upper()
-	if code.length() != 6:
-		_status_label.text = "Enter a 6-character join code"
+	if code.length() != 4:
+		_status_label.text = "Enter a 4-character room code"
 		return
 	if not NetworkManager.is_online:
 		NetworkManager.connect_online()
 		_status_label.text = "Connecting…"
 	else:
-		NetworkManager._client.join_game(code)
+		NetworkManager.join_room(code)
 		_status_label.text = "Joining…"
+
+# ── Settings ───────────────────────────────────────────────────────────────
+
+func _on_settings_btn_pressed() -> void:
+	_build_settings_overlay()
+
+func _build_settings_overlay() -> void:
+	var overlay := Control.new()
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(overlay)
+
+	var bg := ColorRect.new()
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.color = Color(0.0, 0.0, 0.05, 0.88)
+	overlay.add_child(bg)
+
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	panel.position = Vector2(SCREEN_W * 0.5 - 200.0, SCREEN_H * 0.5 - 130.0)
+	panel.size = Vector2(400.0, 260.0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.06, 0.06, 0.10, 0.95)
+	panel_style.corner_radius_top_left    = 12
+	panel_style.corner_radius_top_right   = 12
+	panel_style.corner_radius_bottom_left = 12
+	panel_style.corner_radius_bottom_right = 12
+	panel.add_theme_stylebox_override("panel", panel_style)
+	overlay.add_child(panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_theme_constant_override("separation", 16)
+	panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "Settings"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 28)
+	vbox.add_child(title)
+
+	vbox.add_child(HSeparator.new())
+
+	var vol_label := Label.new()
+	vol_label.text = "Music Volume"
+	vol_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vol_label.add_theme_font_size_override("font_size", 18)
+	vbox.add_child(vol_label)
+
+	var slider := HSlider.new()
+	slider.min_value = 0.0
+	slider.max_value = 1.0
+	slider.step = 0.01
+	slider.custom_minimum_size = Vector2(320, 40)
+	slider.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	# Convert current dB to linear
+	var current_db: float = AudioServer.get_bus_volume_db(AudioServer.get_bus_index("Master"))
+	slider.value = db_to_linear(current_db)
+	slider.value_changed.connect(func(v: float) -> void:
+		AudioServer.set_bus_volume_db(
+			AudioServer.get_bus_index("Master"), linear_to_db(v))
+	)
+	vbox.add_child(slider)
+
+	vbox.add_child(HSeparator.new())
+
+	var close_btn := Button.new()
+	close_btn.text = "Close"
+	close_btn.custom_minimum_size = Vector2(160, 48)
+	close_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	close_btn.add_theme_font_size_override("font_size", 18)
+	close_btn.pressed.connect(func() -> void: overlay.queue_free())
+	vbox.add_child(close_btn)
+
+	bg.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			overlay.queue_free()
+	)
 
 # ── Network callbacks ──────────────────────────────────────────────────────
 
 func _on_connected() -> void:
 	_status_label.text = "Connected"
-	if _join_code_input.text.strip_edges().length() == 6:
-		NetworkManager._client.join_game(_join_code_input.text.strip_edges().to_upper())
+	var code := _join_code_input.text.strip_edges().to_upper()
+	if code.length() == 4:
+		NetworkManager.join_room(code)
 	else:
-		NetworkManager._client.create_game()
+		NetworkManager.create_room()
 
-func _on_game_created(_gid: int, join_code: String) -> void:
-	_status_label.text = "Game created!"
-	_join_code_display.text = "Your code: %s" % join_code
+func _on_room_created(code: String) -> void:
+	_status_label.text = "Room created!"
+	_join_code_display.text = "Your code: %s" % code
 	_join_code_display.visible = true
 	_waiting_label.text = "Waiting for opponent…"
 
-func _on_game_joined(_gid: int) -> void:
+func _on_game_start(_slot: int) -> void:
 	_active = false
-	_status_label.text = "Joined! Loading game…"
+	_status_label.text = "Starting game…"
 	_waiting_label.text = ""
-	NetworkManager.my_player_slot = NetworkManager._client.get_my_player_slot()
 	await _stop_music()
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
 
@@ -377,13 +491,32 @@ func _build_howto_overlay() -> void:
 	_howto_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(_howto_overlay)
 
-	# Dark backdrop
+	# Dark backdrop (fully opaque so main menu is hidden)
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.0, 0.0, 0.05, 0.88)
+	bg.color = Color(0.02, 0.02, 0.07, 0.96)
 	_howto_overlay.add_child(bg)
 
-	# Scrollable card
+	# Solid card panel — gives the instructions a readable background
+	var card_panel := Panel.new()
+	card_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	card_panel.position = Vector2(SCREEN_W * 0.5 - 322.0, 18.0)
+	card_panel.size = Vector2(644.0, SCREEN_H - 36.0)
+	var card_style := StyleBoxFlat.new()
+	card_style.bg_color = Color(0.08, 0.08, 0.13, 1.0)
+	card_style.corner_radius_top_left    = 16
+	card_style.corner_radius_top_right   = 16
+	card_style.corner_radius_bottom_left = 16
+	card_style.corner_radius_bottom_right = 16
+	card_style.border_width_left   = 1
+	card_style.border_width_right  = 1
+	card_style.border_width_top    = 1
+	card_style.border_width_bottom = 1
+	card_style.border_color = Color(0.25, 0.25, 0.35, 0.6)
+	card_panel.add_theme_stylebox_override("panel", card_style)
+	_howto_overlay.add_child(card_panel)
+
+	# Scrollable content (sits on top of the card panel)
 	var scroll := ScrollContainer.new()
 	scroll.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	scroll.position = Vector2(SCREEN_W * 0.5 - 310.0, 32.0)
