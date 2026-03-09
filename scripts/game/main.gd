@@ -10,6 +10,8 @@ var _is_transitioning: bool = false
 var _pending_attack_card_index: int = -1
 var _pending_attacker_pos: Vector2i = Vector2i(-1, -1)
 var _active_attacker_pos: Vector2i = Vector2i(-1, -1)
+var _online_defense_was_played: bool = false
+var _online_def_die_sides: int = 0
 
 # ── Music ──────────────────────────────────────────────────────────────────
 
@@ -68,9 +70,14 @@ func _ready() -> void:
 	_start_game_music()
 
 	if NetworkManager.is_online:
-		pass
-	else:
-		GameManager.start_placement()
+		NetworkManager.defense_response_received.connect(_on_defense_response_received)
+		NetworkManager.attack_roll_received.connect(_on_attack_roll_received)
+		NetworkManager.defense_roll_received.connect(_on_defense_roll_received)
+
+	GameManager.start_placement()
+	if NetworkManager.is_online and NetworkManager.my_player_slot == 2:
+		GameManager.state = GameManager.State.PLACEMENT_P2
+		GameManager.placement_started.emit(2)
 
 func _on_game_over_music(_winner: int) -> void:
 	_stop_music_for_win()
@@ -95,10 +102,8 @@ func _on_placement_confirmed(player: int) -> void:
 		return
 	if player == 1:
 		board.clear_placement_pawns(1)
-		await _flip_board()
 	elif player == 2:
 		board.clear_placement_zone()
-		await _flip_board()
 	GameManager.confirm_placement(player)
 	_is_transitioning = false
 
@@ -124,9 +129,19 @@ func _on_phase_changed(phase: TurnManager.Phase) -> void:
 	_attack_selected = Vector2i(-1, -1)
 	_pending_attack_card_index = -1
 	_pending_attacker_pos = Vector2i(-1, -1)
-	if phase == TurnManager.Phase.END:
-		if GameManager.state != GameManager.State.GAME_OVER:
-			_do_flip_then_next_turn()
+	match phase:
+		TurnManager.Phase.END:
+			if GameManager.state != GameManager.State.GAME_OVER:
+				_do_flip_then_next_turn()
+		TurnManager.Phase.RESOLVE_DEFENSE:
+			var pending: Dictionary = TurnManager.pending_attack
+			if not pending.is_empty():
+				var ap: Vector2i = pending.get("attacker_pos", Vector2i(-1, -1))
+				var dp: Vector2i = pending.get("defender_pos", Vector2i(-1, -1))
+				if ap != Vector2i(-1, -1):
+					board.set_selected(ap)
+				if dp != Vector2i(-1, -1):
+					board.highlight_attack_targets([dp])
 
 func _wait_for_pawn_animations() -> void:
 	# Poll until all live pawns and dying pawns finish animating (max ~1.5s safety cap)
@@ -172,29 +187,52 @@ func _do_flip_then_next_turn() -> void:
 			NetworkManager.end_turn()
 		return
 	await _wait_for_pawn_animations()
-	hud.show_turn_overlay(2 if TurnManager.current_player == 1 else 1)
-	await _flip_board()
 	TurnManager.end_turn()
 
 func _on_card_played_by_ui(player: int, card_index: int) -> void:
 	if TurnManager.phase != TurnManager.Phase.PLAY_CARD:
 		return
+	if NetworkManager.is_online and NetworkManager.my_player_slot != TurnManager.current_player:
+		return
 	if player != TurnManager.current_player:
 		return
-	if NetworkManager.is_online:
-		NetworkManager.play_card(card_index)
+	var hand := CardSystem.get_hand(player)
+	if card_index >= hand.size():
 		return
-	var type := CardSystem.play_card(player, card_index)
-	TurnManager.on_card_played(type)
+	var type: CardType.Type = hand[card_index]
+	if NetworkManager.is_online:
+		if type == CardType.Type.MOVEMENT:
+			var roll: int = await hud.request_roll(4, true)
+			if roll == -1:
+				return
+			CardSystem.play_card(player, card_index)
+			NetworkManager.send_movement_with_roll(card_index, roll)
+		else:
+			NetworkManager.play_card(card_index)
+		return
+	# Local mode
+	if type == CardType.Type.MOVEMENT:
+		var roll: int = await hud.request_roll(4, true)
+		if roll == -1:
+			return
+		CardSystem.play_card(player, card_index)
+		TurnManager.begin_movement_with_roll(roll)
+	else:
+		CardSystem.play_card(player, card_index)
+		TurnManager.on_card_played(type)
 
 func _on_discard_pass_requested(_player: int) -> void:
 	if NetworkManager.is_online:
+		if NetworkManager.my_player_slot != TurnManager.current_player:
+			return
 		NetworkManager.discard_and_pass()
 		return
 	TurnManager.on_discard_and_pass()
 
 func _on_movement_done() -> void:
 	if NetworkManager.is_online:
+		if NetworkManager.my_player_slot != TurnManager.current_player:
+			return
 		NetworkManager.done_moving()
 		return
 	TurnManager.on_movement_done()
@@ -278,8 +316,13 @@ func _execute_pending_attack(enemy_cell: Vector2i) -> void:
 	_pending_attacker_pos = Vector2i(-1, -1)
 
 	if NetworkManager.is_online:
+		var adjacent := GameManager.get_adjacent_allies(attacker, NetworkManager.my_player_slot)
+		var die_sides := DiceRoller.get_die_sides(adjacent)
+		if board.pawn_nodes.has(attacker):
+			board.pawn_nodes[attacker].play_attack_anim(board.get_cell_center(enemy_cell))
+		_active_attacker_pos = attacker
 		NetworkManager.play_card(card_index)
-		NetworkManager.declare_attack(attacker, enemy_cell)
+		NetworkManager.declare_attack(attacker, enemy_cell, die_sides)
 		return
 
 	CardSystem.play_card(player, card_index)
@@ -340,7 +383,12 @@ func _handle_attack_tap(cell: Vector2i) -> void:
 		var targets := GameManager.get_valid_attack_targets(_attack_selected)
 		if cell in targets:
 			if NetworkManager.is_online:
-				NetworkManager.declare_attack(_attack_selected, cell)
+				var adjacent := GameManager.get_adjacent_allies(_attack_selected, NetworkManager.my_player_slot)
+				var die_sides := DiceRoller.get_die_sides(adjacent)
+				if board.pawn_nodes.has(_attack_selected):
+					board.pawn_nodes[_attack_selected].play_attack_anim(board.get_cell_center(cell))
+				_active_attacker_pos = _attack_selected
+				NetworkManager.declare_attack(_attack_selected, cell, die_sides)
 			else:
 				if board.pawn_nodes.has(_attack_selected):
 					board.pawn_nodes[_attack_selected].play_attack_anim(board.get_cell_center(cell))
@@ -353,14 +401,26 @@ func _handle_attack_tap(cell: Vector2i) -> void:
 			board.clear_highlights()
 
 func _on_defense_chosen(played_defense: bool, card_index: int) -> void:
+	if TurnManager.pending_attack.is_empty():
+		return
 	if NetworkManager.is_online:
 		if played_defense and card_index >= 0:
+			var defender_pos: Vector2i = TurnManager.pending_attack["defender_pos"]
+			var adjacent := GameManager.get_adjacent_allies(defender_pos, NetworkManager.my_player_slot)
+			_online_defense_was_played = true
+			_online_def_die_sides = DiceRoller.get_die_sides(adjacent)
 			NetworkManager.play_defense(card_index)
 		else:
+			_online_defense_was_played = false
+			_online_def_die_sides = 0
 			NetworkManager.pass_defense()
 		return
+	# Local mode — attacker rolls first, then defender (if played)
 	var defender := 2 if TurnManager.current_player == 1 else 1
-	var defender_adjacent := 0
+	var atk_die_sides: int = TurnManager.pending_attack["die_sides"]
+	var atk_roll: int = await hud.request_roll(atk_die_sides)
+	var def_roll := 0
+	var def_die_sides := 0
 	if played_defense and card_index >= 0:
 		var defender_pos: Vector2i = TurnManager.pending_attack["defender_pos"]
 		var hand := CardSystem.get_hand(defender)
@@ -369,8 +429,39 @@ func _on_defense_chosen(played_defense: bool, card_index: int) -> void:
 		CardSystem.play_card(defender, card_index)
 		if board.pawn_nodes.has(defender_pos):
 			board.pawn_nodes[defender_pos].play_defense_anim()
-		defender_adjacent = GameManager.get_adjacent_allies(defender_pos, defender)
-	TurnManager.on_defense_resolved(played_defense, defender_adjacent)
+		def_die_sides = DiceRoller.get_die_sides(
+			GameManager.get_adjacent_allies(defender_pos, defender))
+		def_roll = await hud.request_roll(def_die_sides)
+	TurnManager.on_defense_resolved_with_rolls(played_defense, atk_roll, def_roll, def_die_sides)
+
+func _on_defense_response_received(played: bool, _card_index: int) -> void:
+	# I am the attacker. Defender has chosen. Now I roll.
+	var die_sides: int = TurnManager.pending_attack.get("die_sides", 4)
+	var atk_roll: int = await hud.request_roll(die_sides)
+	NetworkManager.send_attack_roll(atk_roll, die_sides)
+	if not played:
+		# Defender passed — resolve immediately
+		var defender_pos: Vector2i = TurnManager.pending_attack["defender_pos"]
+		NetworkManager.send_attack_resolved(defender_pos, false, atk_roll, 0, 0, false)
+		TurnManager.on_defense_resolved_with_rolls(false, atk_roll, 0, 0)
+
+func _on_attack_roll_received(atk_roll: int, die_sides: int) -> void:
+	# I am the defender. Show the attacker's roll, then roll my own if defending.
+	var remote_slot: int = 3 - NetworkManager.my_player_slot
+	await hud.show_opponent_roll("P%d ataca: 1d%d" % [remote_slot, die_sides], die_sides, atk_roll)
+	if _online_defense_was_played:
+		var def_roll: int = await hud.request_roll(_online_def_die_sides)
+		NetworkManager.send_defense_roll(def_roll, _online_def_die_sides)
+
+func _on_defense_roll_received(def_roll: int, def_die_sides: int) -> void:
+	# I am the attacker. Show the defender's roll, then resolve.
+	var remote_slot: int = 3 - NetworkManager.my_player_slot
+	await hud.show_opponent_roll("P%d defiende: 1d%d" % [remote_slot, def_die_sides], def_die_sides, def_roll)
+	var atk_roll: int = TurnManager.pending_attack.get("atk_roll", 0)
+	var defender_pos: Vector2i = TurnManager.pending_attack["defender_pos"]
+	var survives: bool = def_roll >= atk_roll
+	NetworkManager.send_attack_resolved(defender_pos, survives, atk_roll, def_roll, def_die_sides, true)
+	TurnManager.on_defense_resolved_with_rolls(true, atk_roll, def_roll, def_die_sides)
 
 func _on_attack_resolved(defender_pos: Vector2i, pawn_survives: bool, _ar: int, _dr: int, _ads: int, _dds: int) -> void:
 	_active_attacker_pos = Vector2i(-1, -1)

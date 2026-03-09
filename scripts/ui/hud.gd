@@ -1,6 +1,109 @@
 # res://scripts/ui/hud.gd
 extends CanvasLayer
 
+# ─── DiceNode inner class ──────────────────────────────────────
+class DiceNode extends Control:
+	var _sides: int = 6
+	var _color: Color = Color(0.30, 0.60, 1.00, 0.90)
+	var _number_label: Label
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(80.0, 80.0)
+		_number_label = Label.new()
+		_number_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_number_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_number_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_number_label.add_theme_font_size_override("font_size", 20)
+		_number_label.add_theme_color_override("font_color", Color(1, 1, 1, 1))
+		_number_label.text = ""
+		_number_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(_number_label)
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_RESIZED:
+			pivot_offset = size / 2.0
+
+	func setup(sides: int) -> void:
+		_sides = sides
+		match sides:
+			4:  _color = Color(0.20, 0.80, 0.40, 0.90)
+			6:  _color = Color(0.30, 0.60, 1.00, 0.90)
+			8:  _color = Color(0.70, 0.30, 1.00, 0.90)
+			10: _color = Color(1.00, 0.60, 0.20, 0.90)
+			20: _color = Color(1.00, 0.85, 0.10, 0.90)
+			_:  _color = Color(0.30, 0.60, 1.00, 0.90)
+		queue_redraw()
+
+	func _get_vertices() -> PackedVector2Array:
+		var center := size / 2.0
+		var radius := minf(size.x, size.y) * 0.42
+		var verts := PackedVector2Array()
+		match _sides:
+			4:
+				var angles_d4: Array[float] = [-90.0, 30.0, 150.0]
+				for deg in angles_d4:
+					var rad := deg_to_rad(deg)
+					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
+			6:
+				var angles_d6: Array[float] = [-45.0, 45.0, 135.0, 225.0]
+				for deg in angles_d6:
+					var rad := deg_to_rad(deg)
+					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
+			8:
+				var angles_d8: Array[float] = [-90.0, 0.0, 90.0, 180.0]
+				for deg in angles_d8:
+					var rad := deg_to_rad(deg)
+					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
+			10:
+				for i in 5:
+					var deg := -90.0 + float(i) * 72.0
+					var rad := deg_to_rad(deg)
+					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
+			20:
+				for i in 6:
+					var deg := -90.0 + float(i) * 60.0
+					var rad := deg_to_rad(deg)
+					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
+			_:
+				for i in 6:
+					var deg := -90.0 + float(i) * 60.0
+					var rad := deg_to_rad(deg)
+					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
+		return verts
+
+	func _draw() -> void:
+		var verts := _get_vertices()
+		if verts.size() < 3:
+			return
+		draw_colored_polygon(verts, _color)
+		var outline_color := Color(1.0, 1.0, 1.0, 0.6)
+		for i in verts.size():
+			draw_line(verts[i], verts[(i + 1) % verts.size()], outline_color, 2.0)
+
+	func play_animation(result: int) -> void:
+		_number_label.text = "?"
+		scale = Vector2.ONE
+		rotation_degrees = 0.0
+		queue_redraw()
+
+		var tween1 := create_tween()
+		tween1.tween_property(self, "rotation_degrees", 360.0, 0.55).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		await tween1.finished
+
+		rotation_degrees = 0.0
+		_number_label.text = str(result)
+		queue_redraw()
+
+		var tween2 := create_tween()
+		tween2.tween_property(self, "scale", Vector2(1.30, 1.30), 0.12).set_ease(Tween.EASE_OUT)
+		await tween2.finished
+
+		var tween3 := create_tween()
+		tween3.tween_property(self, "scale", Vector2(1.0, 1.0), 0.20).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
+		await tween3.finished
+
+# ─── End DiceNode ──────────────────────────────────────────────
+
 signal card_played_by_ui(player: int, card_index: int)
 signal discard_pass_requested(player: int)
 signal defense_chosen(played_defense: bool, card_index: int)
@@ -17,8 +120,6 @@ signal attack_card_cancelled
 
 # --- Zone 1: Action buttons (x=0, w=240, below left card panel) ---
 var _cards_panel: PanelContainer
-var _cancel_discard_btn: Button
-var _cancel_attack_btn: Button
 var _placement_confirm_btn: Button
 
 # --- Right column info panel (x=910, y=480, w=242, h=168) ---
@@ -35,7 +136,6 @@ var _defense_card_index: int = -1
 # --- Zone 4 merged into Zone 1 ---
 var done_btn: Button
 var discard_pass_btn: Button
-var confirm_btn: Button
 
 # Double-tap state
 var _last_tapped_hand_idx: int = -1
@@ -66,6 +166,20 @@ var _card_textures: Dictionary = {}
 
 # Waiting overlay (online)
 var _waiting_overlay: PanelContainer
+var _turn_indicator: Label  # online-mode "Your Turn" / "" label
+
+# --- Dice Roll Panel ---
+var _roll_panel: PanelContainer
+var _roll_node: DiceNode
+var _roll_btn: Button
+var _roll_cancel_btn: Button
+var _roll_confirm_btn: Button
+var _roll_type_label: Label
+var _roll_pending_value: int = -1
+var _roll_in_progress: bool = false
+var _roll_was_cancelled: bool = false
+var _roll_discard_mode: bool = false
+signal _roll_completed
 
 # Generation counters
 var _dice_panel_gen: int = 0
@@ -92,6 +206,7 @@ func _ready() -> void:
 	_create_info_panel()
 	_create_history_panel()
 	_create_waiting_overlay()
+	_create_dice_roll_panel()
 	($TopBar as Control).visible = false
 	_connect_signals()
 	_set_all_action_buttons_hidden()
@@ -148,32 +263,14 @@ func _create_cards_zone() -> void:
 	done_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.add_child(done_btn)
 
-	_cancel_discard_btn = _make_action_btn("Cancel", 0)
-	_cancel_discard_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_cancel_discard_btn.visible = false
-	vbox.add_child(_cancel_discard_btn)
-
-	_cancel_attack_btn = _make_action_btn("Cancel Atk", 0)
-	_cancel_attack_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_cancel_attack_btn.visible = false
-	vbox.add_child(_cancel_attack_btn)
-
 	_placement_confirm_btn = _make_action_btn("Confirm Placement", 0)
 	_placement_confirm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_placement_confirm_btn.visible = false
 	vbox.add_child(_placement_confirm_btn)
 
-	confirm_btn = _make_action_btn("Confirm", 0)
-	confirm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	confirm_btn.visible = false
-	vbox.add_child(confirm_btn)
-
 	discard_pass_btn.pressed.connect(_on_discard_pass_btn_pressed)
 	done_btn.pressed.connect(_on_done_btn_pressed)
-	_cancel_discard_btn.pressed.connect(_on_cancel_discard_btn_pressed)
-	_cancel_attack_btn.pressed.connect(_on_cancel_attack_btn_pressed)
 	_placement_confirm_btn.pressed.connect(_on_placement_confirm_btn_pressed)
-	confirm_btn.pressed.connect(_on_confirm_btn_pressed)
 
 func _make_action_btn(label: String, min_w: int) -> Button:
 	var btn := Button.new()
@@ -358,11 +455,21 @@ func _on_left_card_pressed(hand_idx: int, _type: int) -> void:
 		_show_message("No pawns adjacent to enemies")
 		return
 	if card_type == CardType.Type.ATTACK:
+		if _pending_card_index == hand_idx:
+			# Toggle off: cancel attack card selection
+			_pending_card_index = -1
+			_last_tapped_hand_idx = -1
+			_update_left_hand_selection()
+			discard_pass_btn.visible = true
+			attack_card_cancelled.emit()
+			return
 		_pending_card_index = hand_idx
 		_last_tapped_hand_idx = -1
 		_update_left_hand_selection()
-		_cancel_attack_btn.visible = true
 		attack_card_pending.emit(TurnManager.current_player, hand_idx)
+		return
+	if card_type == CardType.Type.MOVEMENT:
+		card_played_by_ui.emit(TurnManager.current_player, hand_idx)
 		return
 	var now := Time.get_ticks_msec() / 1000.0
 	var is_double := hand_idx == _last_tapped_hand_idx \
@@ -411,9 +518,10 @@ func _update_left_hand_discard_display() -> void:
 			var hi := int((card_ctrl.name as String).split("_")[1])
 			card_ctrl.modulate = Color(1.0, 0.45, 0.45, 1.0) if hi in _selected_discard \
 				else Color(1.0, 1.0, 1.0, 1.0)
-	confirm_btn.visible = _selected_discard.size() > 0
 	if _selected_discard.size() > 0:
-		confirm_btn.text = "Confirm Discard (%d)" % _selected_discard.size()
+		show_discard_confirm(_selected_discard.size())
+	else:
+		hide_discard_confirm()
 
 # ─── History panel (right column, top section) ─────────────────
 
@@ -450,22 +558,186 @@ func _create_waiting_overlay() -> void:
 	_waiting_overlay.size = Vector2(BOARD_SIZE, BOARD_SIZE)
 	_waiting_overlay.visible = false
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.0, 0.0, 0.0, 0.55)
+	style.bg_color = Color(0.0, 0.0, 0.0, 0.12)
 	_waiting_overlay.add_theme_stylebox_override("panel", style)
+	_waiting_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_waiting_overlay)
 	var vbox := VBoxContainer.new()
 	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_waiting_overlay.add_child(vbox)
 	var lbl := Label.new()
 	lbl.text = "Waiting for opponent…"
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 22)
+	lbl.add_theme_font_size_override("font_size", 20)
+	lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.75))
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(lbl)
+
+	# "Your Turn" indicator — shown at top-left when it IS my turn
+	_turn_indicator = Label.new()
+	_turn_indicator.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_turn_indicator.position = Vector2(BOARD_X + 8.0, BOARD_Y + 4.0)
+	_turn_indicator.size = Vector2(200.0, 32.0)
+	_turn_indicator.text = "Your Turn"
+	_turn_indicator.add_theme_font_size_override("font_size", 16)
+	_turn_indicator.add_theme_color_override("font_color", Color(0.3, 1.0, 0.5, 0.9))
+	_turn_indicator.visible = false
+	add_child(_turn_indicator)
+
+func _create_dice_roll_panel() -> void:
+	_roll_panel = PanelContainer.new()
+	_roll_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_roll_panel.position = Vector2(486.0, 190.0)
+	_roll_panel.size = Vector2(180.0, 260.0)
+	_roll_panel.visible = false
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.05, 0.14, 0.97)
+	style.border_width_left = 2
+	style.border_width_right = 2
+	style.border_width_top = 2
+	style.border_width_bottom = 2
+	style.border_color = Color(0.55, 0.55, 0.85, 1.0)
+	style.corner_radius_top_left = 8
+	style.corner_radius_top_right = 8
+	style.corner_radius_bottom_left = 8
+	style.corner_radius_bottom_right = 8
+	_roll_panel.add_theme_stylebox_override("panel", style)
+	add_child(_roll_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_theme_constant_override("separation", 8)
+	_roll_panel.add_child(vbox)
+
+	_roll_type_label = Label.new()
+	_roll_type_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_roll_type_label.add_theme_font_size_override("font_size", 16)
+	_roll_type_label.add_theme_color_override("font_color", Color(0.8, 0.8, 1.0, 1.0))
+	vbox.add_child(_roll_type_label)
+
+	_roll_node = DiceNode.new()
+	_roll_node.custom_minimum_size = Vector2(80.0, 80.0)
+	_roll_node.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	vbox.add_child(_roll_node)
+
+	_roll_btn = Button.new()
+	_roll_btn.text = "¡Tirar!"
+	_roll_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_roll_btn.pressed.connect(_on_roll_btn_pressed)
+	vbox.add_child(_roll_btn)
+
+	_roll_confirm_btn = Button.new()
+	_roll_confirm_btn.text = "Confirmar Descarte"
+	_roll_confirm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_roll_confirm_btn.visible = false
+	_roll_confirm_btn.pressed.connect(_on_roll_confirm_btn_pressed)
+	vbox.add_child(_roll_confirm_btn)
+
+	_roll_cancel_btn = Button.new()
+	_roll_cancel_btn.text = "Cancelar"
+	_roll_cancel_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_roll_cancel_btn.visible = false
+	_roll_cancel_btn.pressed.connect(_on_roll_cancel_btn_pressed)
+	vbox.add_child(_roll_cancel_btn)
+
+func request_roll(die_sides: int, cancellable: bool = false) -> int:
+	assert(not _roll_in_progress, "[HUD] request_roll called while a roll is already in progress")
+	_roll_in_progress = true
+	_roll_was_cancelled = false
+	_roll_discard_mode = false
+	_roll_pending_value = DiceRoller.roll(die_sides)
+	_roll_type_label.text = "Tirar 1d%d" % die_sides
+	_roll_node.setup(die_sides)
+	_roll_node.visible = true
+	_roll_btn.visible = true
+	_roll_btn.disabled = false
+	_roll_confirm_btn.visible = false
+	_roll_cancel_btn.visible = cancellable
+	_roll_panel.visible = true
+	move_child(_roll_panel, get_child_count() - 1)
+	await _roll_completed
+	_roll_panel.visible = false
+	_roll_in_progress = false
+	if _roll_was_cancelled:
+		return -1
+	return _roll_pending_value
+
+func _on_roll_btn_pressed() -> void:
+	_roll_btn.disabled = true
+	await _roll_node.play_animation(_roll_pending_value)
+	_roll_completed.emit()
+
+func _on_roll_cancel_btn_pressed() -> void:
+	if _roll_discard_mode:
+		# Cancel discard: exit discard selection mode
+		_roll_discard_mode = false
+		_roll_panel.visible = false
+		_discard_mode = false
+		_selected_discard.clear()
+		var active_player := NetworkManager.my_player_slot if NetworkManager.is_online \
+			else TurnManager.current_player
+		_rebuild_hand(active_player, CardSystem.get_hand(active_player))
+		discard_pass_btn.visible = true
+	else:
+		# Cancel dice roll
+		_roll_was_cancelled = true
+		_roll_panel.visible = false
+		_roll_in_progress = false
+		_roll_completed.emit()
+
+func _on_roll_confirm_btn_pressed() -> void:
+	if not _roll_discard_mode or not _discard_mode or not _is_my_action():
+		return
+	_roll_panel.visible = false
+	_roll_discard_mode = false
+	var indices: Array[int] = []
+	indices.assign(_selected_discard)
+	_discard_mode = false
+	_selected_discard.clear()
+	var active_player := NetworkManager.my_player_slot if NetworkManager.is_online \
+		else TurnManager.current_player
+	CardSystem.selective_discard(active_player, indices)
+	_pending_history = {"player": active_player, "card": -1, "detail": "  Passed (discarded %d)" % indices.size()}
+	discard_pass_requested.emit(active_player)
+
+func show_discard_confirm(count: int) -> void:
+	if _roll_in_progress:
+		return
+	_roll_discard_mode = true
+	_roll_type_label.text = "Descartar %d carta(s)" % count
+	_roll_node.visible = false
+	_roll_btn.visible = false
+	_roll_confirm_btn.text = "Confirmar Descarte (%d)" % count
+	_roll_confirm_btn.visible = true
+	_roll_cancel_btn.visible = true
+	_roll_panel.visible = true
+	move_child(_roll_panel, get_child_count() - 1)
+
+func hide_discard_confirm() -> void:
+	if _roll_discard_mode:
+		_roll_panel.visible = false
+		_roll_discard_mode = false
+
+func show_opponent_roll(title: String, die_sides: int, value: int) -> void:
+	_roll_type_label.text = title
+	_roll_node.setup(die_sides)
+	_roll_node.visible = true
+	_roll_btn.visible = false
+	_roll_confirm_btn.visible = false
+	_roll_cancel_btn.visible = false
+	_roll_panel.visible = true
+	move_child(_roll_panel, get_child_count() - 1)
+	await _roll_node.play_animation(value)
+	_roll_panel.visible = false
 
 func _update_waiting_overlay() -> void:
 	if not NetworkManager.is_online:
 		_waiting_overlay.visible = false
+		if is_instance_valid(_turn_indicator):
+			_turn_indicator.visible = false
 		return
 	var my_slot := NetworkManager.my_player_slot
 	var is_my_turn := (my_slot == TurnManager.current_player)
@@ -473,8 +745,14 @@ func _update_waiting_overlay() -> void:
 		var defender := 2 if TurnManager.current_player == 1 else 1
 		if my_slot == defender:
 			_waiting_overlay.visible = false
+			if is_instance_valid(_turn_indicator):
+				_turn_indicator.text = "Defend!"
+				_turn_indicator.visible = true
 			return
 	_waiting_overlay.visible = not is_my_turn
+	if is_instance_valid(_turn_indicator):
+		_turn_indicator.text = "Your Turn" if is_my_turn else ""
+		_turn_indicator.visible = is_my_turn
 
 # ─── Placement label ───────────────────────────────────────────
 
@@ -494,24 +772,28 @@ func _on_turn_started(player: int) -> void:
 	turn_label.text = "Player %d" % player
 	_rebuild_both_hands()
 	_set_all_action_buttons_hidden()
-	discard_pass_btn.visible = true
+	var is_my_turn := not NetworkManager.is_online or NetworkManager.my_player_slot == player
+	if is_my_turn:
+		discard_pass_btn.visible = true
 	_update_waiting_overlay()
 
 func _on_phase_changed(phase: TurnManager.Phase) -> void:
 	_set_all_action_buttons_hidden()
-	match phase:
-		TurnManager.Phase.PLAY_CARD:
-			discard_pass_btn.visible = true
-		TurnManager.Phase.RESOLVE_MOVEMENT:
-			done_btn.visible = true
-		TurnManager.Phase.END:
-			pass
+	var is_my_turn := not NetworkManager.is_online \
+		or NetworkManager.my_player_slot == TurnManager.current_player
+	if is_my_turn:
+		match phase:
+			TurnManager.Phase.PLAY_CARD:
+				discard_pass_btn.visible = true
+			TurnManager.Phase.RESOLVE_MOVEMENT:
+				done_btn.visible = true
+			TurnManager.Phase.END:
+				pass
 	_update_waiting_overlay()
 
 func _on_movement_rolled(points: int) -> void:
 	_show_dice("1d4", points)
-	if not NetworkManager.is_online:
-		_pending_history["detail"] = "  Rolled %d pts" % points
+	_pending_history["detail"] = "  Rolled %d pts" % points
 
 func _on_defense_requested(_ap: Vector2i, _dp: Vector2i, die_sides: int) -> void:
 	var defender := 2 if TurnManager.current_player == 1 else 1
@@ -549,12 +831,11 @@ func _on_attack_resolved(_dp: Vector2i, pawn_survives: bool, attack_roll: int, d
 			_dice_type_label.text = ""
 			_dice_result_label.text = ""
 	)
-	if not NetworkManager.is_online:
-		if defense_die_sides > 0:
-			var outcome := "Blocked!" if pawn_survives else "Hit!"
-			_pending_history["detail"] = "  1d%d=%d vs 1d%d=%d → %s" % [attack_die_sides, attack_roll, defense_die_sides, defense_roll, outcome]
-		else:
-			_pending_history["detail"] = "  1d%d=%d → Hit! (undefended)" % [attack_die_sides, attack_roll]
+	if defense_die_sides > 0:
+		var outcome := "Blocked!" if pawn_survives else "Hit!"
+		_pending_history["detail"] = "  1d%d=%d vs 1d%d=%d → %s" % [attack_die_sides, attack_roll, defense_die_sides, defense_roll, outcome]
+	else:
+		_pending_history["detail"] = "  1d%d=%d → Hit! (undefended)" % [attack_die_sides, attack_roll]
 
 # ─── Dice / Status display ─────────────────────────────────────
 
@@ -595,12 +876,21 @@ func show_turn_overlay(player: int) -> void:
 # ─── Hand management ───────────────────────────────────────────
 
 func _on_hand_changed(player: int, hand: Array) -> void:
-	_rebuild_hand(player, hand)
+	if NetworkManager.is_online:
+		# Only refresh display when MY hand changes
+		if player == NetworkManager.my_player_slot:
+			_rebuild_left_hand(hand)
+	else:
+		_rebuild_hand(player, hand)
 	_update_deck_display()
 
 func _rebuild_both_hands() -> void:
-	_rebuild_hand(1, CardSystem.get_hand(1))
-	_rebuild_hand(2, CardSystem.get_hand(2))
+	if NetworkManager.is_online:
+		# In online mode always show only MY hand
+		_rebuild_left_hand(CardSystem.get_hand(NetworkManager.my_player_slot))
+	else:
+		_rebuild_hand(1, CardSystem.get_hand(1))
+		_rebuild_hand(2, CardSystem.get_hand(2))
 
 func _rebuild_hand(player: int, hand: Array) -> void:
 	var is_active := player == TurnManager.current_player
@@ -617,53 +907,30 @@ func _has_valid_attacker() -> bool:
 func _set_all_action_buttons_hidden() -> void:
 	done_btn.visible = false
 	discard_pass_btn.visible = false
-	confirm_btn.visible = false
-	_cancel_discard_btn.visible = false
-	_cancel_attack_btn.visible = false
 	_placement_label.visible = false
 	_placement_confirm_btn.visible = false
 	_pending_card_index = -1
 	_last_tapped_hand_idx = -1
 	_discard_mode = false
 	_selected_discard.clear()
+	hide_discard_confirm()
+
+func _is_my_action() -> bool:
+	return not NetworkManager.is_online \
+		or NetworkManager.my_player_slot == TurnManager.current_player
 
 func _on_done_btn_pressed() -> void:
+	if not _is_my_action():
+		return
 	movement_done_requested.emit()
 
 func _on_discard_pass_btn_pressed() -> void:
+	if not _is_my_action():
+		return
 	_discard_mode = true
 	_selected_discard.clear()
 	discard_pass_btn.visible = false
-	_cancel_discard_btn.visible = true
 	_update_left_hand_discard_display()
-
-func _on_cancel_discard_btn_pressed() -> void:
-	_discard_mode = false
-	_selected_discard.clear()
-	_cancel_discard_btn.visible = false
-	confirm_btn.visible = false
-	discard_pass_btn.visible = true
-	_rebuild_hand(TurnManager.current_player, CardSystem.get_hand(TurnManager.current_player))
-
-func _on_cancel_attack_btn_pressed() -> void:
-	_cancel_attack_btn.visible = false
-	if TurnManager.phase == TurnManager.Phase.PLAY_CARD:
-		discard_pass_btn.visible = true
-	_pending_card_index = -1
-	_update_left_hand_selection()
-	attack_card_cancelled.emit()
-
-func _on_confirm_btn_pressed() -> void:
-	if not _discard_mode:
-		return
-	var indices: Array[int] = []
-	indices.assign(_selected_discard)
-	_discard_mode = false
-	_selected_discard.clear()
-	CardSystem.selective_discard(TurnManager.current_player, indices)
-	if not NetworkManager.is_online:
-		_pending_history = {"player": TurnManager.current_player, "card": -1, "detail": "  Passed (discarded %d)" % indices.size()}
-	discard_pass_requested.emit(TurnManager.current_player)
 
 # ─── Placement UI ──────────────────────────────────────────────
 
@@ -697,13 +964,9 @@ func _on_event_logged_online(text: String) -> void:
 	_scroll_history_to_bottom()
 
 func _on_card_played_history(player: int, type: CardType.Type) -> void:
-	if NetworkManager.is_online:
-		return
 	_pending_history = {"player": player, "card": type, "detail": ""}
 
 func _on_turn_ended_history(_player: int) -> void:
-	if NetworkManager.is_online:
-		return
 	if _pending_history.is_empty():
 		return
 	_append_history_entry(

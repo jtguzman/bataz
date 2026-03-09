@@ -1,218 +1,309 @@
 # res://scripts/network/network_manager.gd
-# NetworkManager — GDScript bridge between SpacetimeDB (via GodotJS) and local autoloads.
-# Register as autoload: NetworkManager
 extends Node
 
-# ── Public state ────────────────────────────────────────────────────────────
-
-var is_online: bool = false
-var my_player_slot: int = 0   # 1 or 2, set after game_joined
-var game_id: int = -1
-
-# ── Private ──────────────────────────────────────────────────────────────────
-
-var _client: Node  # SpacetimeClient GodotJS instance
-
-# ── Signals (forwarded to UI / lobby) ────────────────────────────────────────
-
+# ---------------------------------------------------------------------------
+# Signals (consumed by lobby.gd and other UI)
+# ---------------------------------------------------------------------------
 signal connected
-signal game_created(game_id: int, join_code: String)
-signal game_joined(game_id: int)
+signal room_created(code: String)
+signal game_start(slot: int)
 signal join_failed(reason: String)
+signal opponent_disconnected
 signal event_logged(text: String)
+signal defense_response_received(played: bool, card_index: int)
+signal attack_roll_received(atk_roll: int, die_sides: int)
+signal defense_roll_received(def_roll: int, def_die_sides: int)
 
-# ── Lifecycle ────────────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Public state
+# ---------------------------------------------------------------------------
+var is_online: bool = false
+var my_player_slot: int = 1  # 1 or 2, assigned by relay
 
-func _ready() -> void:
-	# Do not auto-connect; LobbyManager calls connect_online() after scene is ready
-	pass
+# ---------------------------------------------------------------------------
+# Private
+# ---------------------------------------------------------------------------
+var _client: Node = null       # relay_client.gd instance
+var _own_placement_sent: bool = false
+var _opponent_placement: Array = []  # Array of [x, y] pairs received from opponent
 
-# ── Public API ───────────────────────────────────────────────────────────────
-
+# ---------------------------------------------------------------------------
+# connect_online
+# ---------------------------------------------------------------------------
 func connect_online() -> void:
 	is_online = true
-	# Use load() instead of preload() — scene may not be imported at parse time
-	var scene: PackedScene = load("res://scenes/network/spacetime_client.tscn")
-	_client = scene.instantiate()
+	var relay_url: String = ProjectSettings.get_setting(
+		"network/relay_url", "ws://localhost:5000")
+	_client = load("res://network/relay_client.gd").new()
+	_client.url = relay_url
 	add_child(_client)
-
-	# Lifecycle
 	_client.connected.connect(_on_connected)
-	_client.disconnected.connect(_on_disconnected)
+	_client.room_created.connect(_on_room_created)
+	_client.game_started.connect(_on_game_started)
+	_client.game_action_received.connect(_on_game_action_received)
+	_client.opponent_disconnected.connect(_on_opponent_disconnected)
+	_client.relay_error.connect(_on_relay_error)
+	_client.connect_to_relay()
 
-	# Lobby
-	_client.game_created.connect(_on_game_created)
-	_client.game_joined.connect(_on_game_joined)
-	_client.join_failed.connect(_on_join_failed)
+# ---------------------------------------------------------------------------
+# Room management
+# ---------------------------------------------------------------------------
+func create_room() -> void:
+	if _client:
+		_client.create_room()
 
-	# Placement
-	_client.placement_phase_started.connect(_on_placement_phase_started)
+func join_room(code: String) -> void:
+	if _client:
+		_client.join_room(code)
 
-	# Gameplay
-	_client.game_state_updated.connect(_on_game_state_updated)
-	_client.board_sync.connect(_on_board_sync)
-	_client.pawn_moved.connect(_on_pawn_moved)
-	_client.pawn_removed.connect(_on_pawn_removed)
-	_client.hand_updated.connect(_on_hand_updated)
-	_client.attack_declared.connect(_on_attack_declared)
-	_client.movement_rolled.connect(_on_movement_rolled)
-	_client.game_over.connect(_on_game_over)
-	_client.event_logged.connect(_on_event_logged)
+# ---------------------------------------------------------------------------
+# Placement phase — local only, no-ops for individual pawn placement
+# ---------------------------------------------------------------------------
+func place_pawn(_col: int, _row: int) -> void:
+	pass  # Placement is handled locally by main.gd / GameManager
 
-	_client.connect_to_server()
-
-# ── Outgoing action methods (called by main.gd when is_online) ──────────────
-
-func place_pawn(col: int, row: int) -> void:
-	_client.place_pawn(game_id, col, row)
-
-func remove_placement_pawn(col: int, row: int) -> void:
-	_client.remove_placement_pawn(game_id, col, row)
+func remove_placement_pawn(_col: int, _row: int) -> void:
+	pass  # Placement removal is handled locally
 
 func confirm_placement() -> void:
-	_client.confirm_placement(game_id)
+	# Serialize own placement dict to array of [x, y] pairs
+	var dict: Dictionary = GameManager.placement_p1 if my_player_slot == 1 else GameManager.placement_p2
+	var arr: Array = []
+	for pos in dict:
+		arr.append([pos.x, pos.y])
+	_client.send_game_action({ "action": "PLACEMENT_CONFIRMED", "placement": arr })
+	_own_placement_sent = true
+	if not _opponent_placement.is_empty():
+		_apply_both_placements()
 
-func play_card(slot_index: int) -> void:
-	_client.play_card(game_id, slot_index)
+# ---------------------------------------------------------------------------
+# Gameplay actions (called by main.gd on the ACTIVE player's side)
+# ---------------------------------------------------------------------------
+func play_card(card_index: int) -> void:
+	var type: CardType.Type = CardSystem.play_card(my_player_slot, card_index)
+	var payload: Dictionary = {
+		"action": "PLAY_CARD",
+		"card_index": card_index,
+		"card_type": CardType.Type.keys()[type]
+	}
+	if type == CardType.Type.MOVEMENT:
+		# on_card_played rolls 1d4 internally and sets movement_points
+		TurnManager.on_card_played(type)
+		payload["die_result"] = TurnManager.movement_points
+	else:
+		TurnManager.on_card_played(type)
+	_client.send_game_action(payload)
+
+func send_movement_with_roll(card_index: int, roll: int) -> void:
+	TurnManager.begin_movement_with_roll(roll)
+	_client.send_game_action({
+		"action": "PLAY_CARD",
+		"card_index": card_index,
+		"card_type": "MOVEMENT",
+		"die_result": roll
+	})
 
 func discard_and_pass() -> void:
-	_client.discard_and_pass(game_id)
+	_client.send_game_action({ "action": "DISCARD_AND_PASS" })
+	TurnManager.on_discard_and_pass()
 
 func move_pawn(from: Vector2i, to: Vector2i) -> void:
-	_client.move_pawn(game_id, from.x, from.y, to.x, to.y)
+	GameManager.move_pawn(from, to)
+	TurnManager.consume_movement_point()
+	_client.send_game_action({
+		"action": "MOVE_PAWN",
+		"from": [from.x, from.y],
+		"to": [to.x, to.y]
+	})
 
 func done_moving() -> void:
-	_client.done_moving(game_id)
+	_client.send_game_action({ "action": "DONE_MOVING" })
+	TurnManager.on_movement_done()
 
-func declare_attack(attacker: Vector2i, defender: Vector2i) -> void:
-	_client.declare_attack(game_id, attacker.x, attacker.y, defender.x, defender.y)
+func declare_attack(attacker: Vector2i, defender: Vector2i, die_sides: int) -> void:
+	_client.send_game_action({
+		"action": "DECLARE_ATTACK",
+		"attacker": [attacker.x, attacker.y],
+		"defender": [defender.x, defender.y],
+		"die_sides": die_sides
+	})
+	TurnManager.on_attack_declared_with_roll(attacker, defender, 0, die_sides)
 
-func play_defense(slot_index: int) -> void:
-	_client.play_defense(game_id, slot_index)
+func play_defense(card_index: int) -> void:
+	CardSystem.play_card(my_player_slot, card_index)
+	_client.send_game_action({
+		"action": "DEFENSE_RESPONSE",
+		"played": true,
+		"card_index": card_index
+	})
 
 func pass_defense() -> void:
-	_client.pass_defense(game_id)
+	_client.send_game_action({
+		"action": "DEFENSE_RESPONSE",
+		"played": false,
+		"card_index": -1
+	})
+
+func send_attack_roll(atk_roll: int, die_sides: int) -> void:
+	TurnManager.pending_attack["atk_roll"] = atk_roll
+	_client.send_game_action({
+		"action": "ATTACK_ROLL",
+		"atk_roll": atk_roll,
+		"die_sides": die_sides
+	})
+
+func send_defense_roll(def_roll: int, def_die_sides: int) -> void:
+	_client.send_game_action({
+		"action": "DEFENSE_ROLL",
+		"def_roll": def_roll,
+		"def_die_sides": def_die_sides
+	})
+
+func send_attack_resolved(defender_pos: Vector2i, survives: bool, atk_roll: int, def_roll: int, def_die_sides: int, played: bool) -> void:
+	_client.send_game_action({
+		"action": "ATTACK_RESOLVED",
+		"defender_pos": [defender_pos.x, defender_pos.y],
+		"survives": survives,
+		"atk_roll": atk_roll,
+		"def_roll": def_roll,
+		"def_die_sides": def_die_sides,
+		"played": played
+	})
 
 func end_turn() -> void:
-	_client.end_turn(game_id)
+	_client.send_game_action({ "action": "END_TURN" })
+	TurnManager.end_turn()
 
-# ── Incoming: server → local state ──────────────────────────────────────────
-
+# ---------------------------------------------------------------------------
+# Relay client callbacks
+# ---------------------------------------------------------------------------
 func _on_connected() -> void:
+	event_logged.emit("Connected to relay")
 	connected.emit()
 
-func _on_disconnected() -> void:
-	pass  # TODO: show reconnect UI
+func _on_room_created(code: String) -> void:
+	event_logged.emit("Room created: %s" % code)
+	room_created.emit(code)
 
-func _on_game_created(gid: int, join_code: String) -> void:
-	game_id = gid
-	game_created.emit(gid, join_code)
+func _on_game_started(slot: int) -> void:
+	my_player_slot = slot
+	event_logged.emit("Game started — you are Player %d" % slot)
+	game_start.emit(slot)
 
-func _on_game_joined(gid: int) -> void:
-	game_id = gid
-	my_player_slot = _client.get_my_player_slot()
-	game_joined.emit(gid)
+func _on_opponent_disconnected() -> void:
+	event_logged.emit("Opponent disconnected")
+	opponent_disconnected.emit()
 
-func _on_join_failed(reason: String) -> void:
+func _on_relay_error(reason: String) -> void:
+	event_logged.emit("Relay error: %s" % reason)
 	join_failed.emit(reason)
 
-func _on_placement_phase_started(player: int) -> void:
-	# Re-use GameManager.placement_started so board.gd / main.gd react normally
-	GameManager.state = _state_str_to_enum("PLACEMENT_P%d" % player)
-	GameManager.placement_started.emit(player)
+# ---------------------------------------------------------------------------
+# Incoming game actions (from opponent via relay)
+# ---------------------------------------------------------------------------
+func _on_game_action_received(payload: Dictionary) -> void:
+	var action: String = payload.get("action", "")
+	var remote_slot: int = 3 - my_player_slot  # The other player (1 or 2)
 
-func _on_game_state_updated(data: Dictionary) -> void:
-	TurnManager.current_player = data["current_player"]
-	TurnManager.movement_points = data["movement_points"]
-	TurnManager.phase = _str_to_phase(data["phase"])
-	TurnManager.phase_changed.emit(TurnManager.phase)
+	match action:
+		"PLACEMENT_CONFIRMED":
+			_opponent_placement = payload.get("placement", [])
+			event_logged.emit("Opponent confirmed placement")
+			if _own_placement_sent:
+				_apply_both_placements()
 
-	var state_str: String = data["state"]
-	GameManager.state = _state_str_to_enum(state_str)
+		"PLAY_CARD":
+			var card_type_str: String = payload.get("card_type", "MOVEMENT")
+			var card_index: int = payload.get("card_index", 0)
+			var type: CardType.Type = CardType.Type[card_type_str]
+			CardSystem.play_card(remote_slot, card_index)
+			if type == CardType.Type.MOVEMENT:
+				# Do NOT call on_card_played — it would re-roll the die
+				var die_result: int = payload.get("die_result", 1)
+				TurnManager.movement_points = die_result
+				TurnManager.phase = TurnManager.Phase.RESOLVE_MOVEMENT
+				TurnManager.phase_changed.emit(TurnManager.Phase.RESOLVE_MOVEMENT)
+				TurnManager.movement_rolled.emit(TurnManager.movement_points)
+			else:
+				# ATTACK or DEFENSE — safe to call, no dice involved
+				TurnManager.on_card_played(type)
 
-func _on_board_sync(pawns: Array) -> void:
-	GameManager.board_state.clear()
-	for p in pawns:
-		GameManager.board_state[Vector2i(p["col"], p["row"])] = p["team"]
-	GameManager.pawn_count[1] = pawns.filter(func(p): return p["team"] == 1).size()
-	GameManager.pawn_count[2] = pawns.filter(func(p): return p["team"] == 2).size()
-	GameManager.game_started.emit()
+		"DISCARD_AND_PASS":
+			TurnManager.on_discard_and_pass()
 
-func _on_pawn_moved(fc: int, fr: int, tc: int, tr: int) -> void:
-	var from := Vector2i(fc, fr)
-	var to   := Vector2i(tc, tr)
-	if not GameManager.board_state.has(from):
-		return
-	var team: int = GameManager.board_state[from]
-	GameManager.board_state.erase(from)
-	GameManager.board_state[to] = team
-	GameManager.pawn_moved.emit(from, to)
+		"MOVE_PAWN":
+			var from := Vector2i(payload["from"][0], payload["from"][1])
+			var to   := Vector2i(payload["to"][0],   payload["to"][1])
+			GameManager.move_pawn(from, to)
+			TurnManager.consume_movement_point()
 
-func _on_pawn_removed(col: int, row: int, team: int) -> void:
-	GameManager.board_state.erase(Vector2i(col, row))
-	if team >= 1 and team <= 2:
-		GameManager.pawn_count[team] -= 1
-	GameManager.pawn_removed.emit(Vector2i(col, row), team)
+		"DONE_MOVING":
+			TurnManager.on_movement_done()
 
-func _on_hand_updated(player: int, hand: Array) -> void:
-	var types := _strings_to_card_types(hand)
-	if player == 1:
-		CardSystem.hand_p1 = types
+		"DECLARE_ATTACK":
+			var attacker := Vector2i(payload["attacker"][0], payload["attacker"][1])
+			var defender := Vector2i(payload["defender"][0], payload["defender"][1])
+			var die_sides: int = payload.get("die_sides", 4)
+			TurnManager.on_attack_declared_with_roll(attacker, defender, 0, die_sides)
+
+		"DEFENSE_RESPONSE":
+			# I am the attacker — delegate rolling to main.gd via signal
+			var played: bool = payload.get("played", false)
+			var card_index: int = payload.get("card_index", -1)
+			defense_response_received.emit(played, card_index)
+
+		"ATTACK_ROLL":
+			# I am the defender — show attacker's roll, then roll my own if defending
+			var atk_roll: int = payload.get("atk_roll", 0)
+			var die_sides: int = payload.get("die_sides", 4)
+			attack_roll_received.emit(atk_roll, die_sides)
+
+		"DEFENSE_ROLL":
+			# I am the attacker — show defender's roll, then resolve
+			var def_roll: int = payload.get("def_roll", 0)
+			var def_die_sides: int = payload.get("def_die_sides", 0)
+			defense_roll_received.emit(def_roll, def_die_sides)
+
+		"ATTACK_RESOLVED":
+			# I am the defender — apply the resolution locally
+			var atk_roll: int = payload.get("atk_roll", 0)
+			var def_roll: int = payload.get("def_roll", 0)
+			var def_die_sides: int = payload.get("def_die_sides", 0)
+			var survives: bool = payload.get("survives", false)
+			var played: bool = payload.get("played", false)
+			var defender_pos := Vector2i(
+				payload["defender_pos"][0], payload["defender_pos"][1])
+			TurnManager.on_defense_resolved_with_rolls(
+				played, atk_roll, def_roll, def_die_sides)
+			if not survives:
+				GameManager.remove_pawn_at(defender_pos)
+
+		"END_TURN":
+			TurnManager.end_turn()
+
+		_:
+			push_warning("[NetworkManager] Unknown action: %s" % action)
+
+# ---------------------------------------------------------------------------
+# Placement helpers
+# ---------------------------------------------------------------------------
+func _apply_both_placements() -> void:
+	# Populate the opponent's placement dict in GameManager
+	var opponent_slot: int = 3 - my_player_slot
+	var opponent_dict: Dictionary
+	if opponent_slot == 1:
+		opponent_dict = GameManager.placement_p1
 	else:
-		CardSystem.hand_p2 = types
-	CardSystem.hand_changed.emit(player, types)
+		opponent_dict = GameManager.placement_p2
+	opponent_dict.clear()
+	for pair in _opponent_placement:
+		var pos := Vector2i(pair[0], pair[1])
+		opponent_dict[pos] = opponent_slot
 
-func _on_attack_declared(data: Dictionary) -> void:
-	TurnManager.pending_attack = {
-		"attacker_pos": Vector2i(data["attacker_col"], data["attacker_row"]),
-		"defender_pos": Vector2i(data["defender_col"], data["defender_row"]),
-		"die_sides":    data["die_sides"],
-	}
-	TurnManager.defense_requested.emit(
-		Vector2i(data["attacker_col"], data["attacker_row"]),
-		Vector2i(data["defender_col"], data["defender_row"]),
-		data["die_sides"]
-	)
-
-func _on_movement_rolled(points: int) -> void:
-	TurnManager.movement_points = points
-	TurnManager.movement_rolled.emit(points)
-
-func _on_game_over(winner: int) -> void:
-	GameManager.state = GameManager.State.GAME_OVER
-	if winner == 2:
-		GameManager.pawn_count[1] = 0
-	else:
-		GameManager.pawn_count[2] = 0
-	GameManager.game_over.emit(winner)
-
-func _on_event_logged(text: String) -> void:
-	event_logged.emit(text)
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-func _str_to_phase(s: String) -> TurnManager.Phase:
-	match s:
-		"PLAY_CARD":        return TurnManager.Phase.PLAY_CARD
-		"RESOLVE_MOVEMENT": return TurnManager.Phase.RESOLVE_MOVEMENT
-		"RESOLVE_ATTACK":   return TurnManager.Phase.RESOLVE_ATTACK
-		"RESOLVE_DEFENSE":  return TurnManager.Phase.RESOLVE_DEFENSE
-		"END":              return TurnManager.Phase.END
-		_:                  return TurnManager.Phase.PLAY_CARD
-
-func _state_str_to_enum(s: String) -> GameManager.State:
-	match s:
-		"PLACEMENT_P1": return GameManager.State.PLACEMENT_P1
-		"PLACEMENT_P2": return GameManager.State.PLACEMENT_P2
-		"PLAYING":      return GameManager.State.PLAYING
-		"GAME_OVER":    return GameManager.State.GAME_OVER
-		_:              return GameManager.State.SETUP
-
-func _strings_to_card_types(strings: Array) -> Array:
-	var result: Array = []
-	for s in strings:
-		match s:
-			"MOVEMENT": result.append(CardType.Type.MOVEMENT)
-			"ATTACK":   result.append(CardType.Type.ATTACK)
-			"DEFENSE":  result.append(CardType.Type.DEFENSE)
-	return result
+	# Both placements are ready — finalize and start the game.
+	# We must set state to PLACEMENT_P2 so finalize_placement() proceeds correctly.
+	# (The local confirm_placement(player) chain already advanced state on local side,
+	# but in online mode we bypass it and go straight to finalize.)
+	GameManager.state = GameManager.State.PLACEMENT_P2
+	GameManager.finalize_placement()
+	event_logged.emit("Both placements applied — game started")
