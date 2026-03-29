@@ -22,35 +22,69 @@ const GAME_TRACKS: Array = [
 	"res://assets/audio/bataz-game-04.mp3",
 ]
 const WIN_TRACK := "res://assets/audio/bataz-win.ogg"
+const CROSSFADE_DURATION := 5.0
+const TARGET_VOLUME_DB := -6.0
 
-var _music: AudioStreamPlayer
+var _music_a: AudioStreamPlayer
+var _music_b: AudioStreamPlayer
+var _active: AudioStreamPlayer
+var _pending: AudioStreamPlayer
 var _last_track_idx: int = -1
+var _crossfading: bool = false
 
 func _start_game_music() -> void:
-	_music = AudioStreamPlayer.new()
-	_music.volume_db = -6.0
-	add_child(_music)
-	_music.finished.connect(_on_track_finished)
-	_play_random_track()
+	_music_a = AudioStreamPlayer.new()
+	add_child(_music_a)
+	_music_b = AudioStreamPlayer.new()
+	add_child(_music_b)
+	_active = _music_a
+	_pending = _music_b
+	_play_next_track_on(_active, TARGET_VOLUME_DB)
 
-func _play_random_track() -> void:
+func _play_next_track_on(player: AudioStreamPlayer, start_volume: float) -> void:
 	var idx := _last_track_idx
 	while idx == _last_track_idx:
 		idx = randi() % GAME_TRACKS.size()
 	_last_track_idx = idx
-	_music.stream = load(GAME_TRACKS[idx])
-	_music.play()
+	player.stream = load(GAME_TRACKS[idx])
+	player.volume_db = start_volume
+	player.play()
 
-func _on_track_finished() -> void:
-	if GameManager.state != GameManager.State.GAME_OVER:
-		_play_random_track()
+func _process(_delta: float) -> void:
+	if _crossfading or not is_instance_valid(_active) or not _active.playing:
+		return
+	if GameManager.state == GameManager.State.GAME_OVER:
+		return
+	var stream_len: float = _active.stream.get_length()
+	if stream_len <= 0.0:
+		return
+	var remaining: float = stream_len - _active.get_playback_position()
+	if remaining <= CROSSFADE_DURATION:
+		_do_crossfade()
+
+func _do_crossfade() -> void:
+	_crossfading = true
+	_play_next_track_on(_pending, -80.0)
+	var tween := create_tween().set_parallel(true)
+	tween.tween_property(_active, "volume_db", -80.0, CROSSFADE_DURATION)
+	tween.tween_property(_pending, "volume_db", TARGET_VOLUME_DB, CROSSFADE_DURATION)
+	await tween.finished
+	_active.stop()
+	var tmp := _active
+	_active = _pending
+	_pending = tmp
+	_crossfading = false
 
 func _stop_music_for_win() -> void:
-	if not is_instance_valid(_music):
-		return
-	_music.stop()
-	_music.stream = load(WIN_TRACK)
-	_music.play()
+	_crossfading = true
+	if is_instance_valid(_active):
+		_active.stop()
+	if is_instance_valid(_pending):
+		_pending.stop()
+	if is_instance_valid(_active):
+		_active.stream = load(WIN_TRACK)
+		_active.volume_db = TARGET_VOLUME_DB
+		_active.play()
 
 # ── Lifecycle ──────────────────────────────────────────────────────────────
 

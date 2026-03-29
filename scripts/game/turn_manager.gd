@@ -32,17 +32,17 @@ func _begin_turn() -> void:
 
 func on_card_played(type: CardType.Type) -> void:
 	match type:
-		CardType.Type.MOVEMENT:
-			var roll := DiceRoller.roll(4)
-			movement_points = roll
-			movement_rolled.emit(roll)
-			phase = Phase.RESOLVE_MOVEMENT
-			phase_changed.emit(phase)
 		CardType.Type.ATTACK:
 			phase = Phase.RESOLVE_ATTACK
 			phase_changed.emit(phase)
 		CardType.Type.DEFENSE:
 			push_warning("[TurnManager] Defense card cannot be played proactively")
+
+func begin_movement_with_roll(roll: int) -> void:
+	movement_points = roll
+	movement_rolled.emit(roll)
+	phase = Phase.RESOLVE_MOVEMENT
+	phase_changed.emit(phase)
 
 func on_movement_done() -> void:
 	movement_points = 0
@@ -99,3 +99,27 @@ func end_turn() -> void:
 	turn_ended.emit(current_player)
 	current_player = 2 if current_player == 1 else 1
 	_begin_turn()
+
+
+func on_attack_declared_with_roll(attacker: Vector2i, defender: Vector2i, atk_roll: int, die_sides: int) -> void:
+	pending_attack = {
+		"attacker_pos": attacker,
+		"defender_pos": defender,
+		"die_sides": die_sides,
+		"atk_roll": atk_roll,
+	}
+	phase = Phase.RESOLVE_DEFENSE
+	phase_changed.emit(phase)
+	defense_requested.emit(attacker, defender, die_sides)
+
+func on_defense_resolved_with_rolls(defender_played_card: bool, atk_roll: int, def_roll: int, def_die_sides: int) -> void:
+	var pawn_survives: bool = defender_played_card and def_roll >= atk_roll
+	if defender_played_card:
+		CardSystem.draw_card(current_player)
+		CardSystem.draw_card(3 - current_player)
+	else:
+		CardSystem.draw_card(current_player)
+	attack_resolved.emit(pending_attack["defender_pos"], pawn_survives, atk_roll, def_roll, pending_attack["die_sides"], def_die_sides)
+	pending_attack = {}
+	phase = Phase.END
+	phase_changed.emit(phase)
