@@ -1,2 +1,11 @@
-# Normalize EOL for all files that Git considers text files.
+# Normalize line endings: LF in repo
 * text=auto eol=lf
+
+# Godot binaries and assets
+*.png binary
+*.jpg binary
+*.svg text
+*.tres text
+*.tscn text
+*.gd text
+*.godot text

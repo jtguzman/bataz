@@ -8,3 +8,11 @@
 .DS_Store
 Thumbs.db
 .test_shots/
+
+# Node
+node_modules/
+
+# Local MCP/agent configs (rutas absolutas por máquina)
+.mcp.json
+opencode.json
+.test_shots/
