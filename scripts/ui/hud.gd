@@ -366,7 +366,7 @@ func _on_roll_btn_pressed() -> void:
 	_roll_completed.emit()
 
 func _on_roll_cancel_btn_pressed() -> void:
-	if _roll_discard_mode:
+	if _roll_discard_mode or _discard_mode:
 		# Cancel discard: exit discard selection mode
 		_roll_discard_mode = false
 		_roll_panel.visible = false
@@ -402,10 +402,10 @@ func show_discard_confirm(count: int) -> void:
 	if _roll_in_progress:
 		return
 	_roll_discard_mode = true
-	_roll_type_label.text = "Descartar %d carta(s)" % count
+	_roll_type_label.text = "Discard %d card(s)" % count
 	_roll_node.visible = false
 	_roll_btn.visible = false
-	_roll_confirm_btn.text = "Confirmar Descarte (%d)" % count
+	_roll_confirm_btn.text = "Confirm Discard (%d)" % count
 	_roll_confirm_btn.visible = true
 	_roll_cancel_btn.visible = true
 	_roll_panel.visible = true
@@ -610,6 +610,17 @@ func _on_discard_pass_btn_pressed() -> void:
 	_selected_discard.clear()
 	_action_panel.hide_all_buttons()
 	_hand_panel.set_discard_selection(_selected_discard)
+	# Show instructions + a Cancel escape hatch; the same panel hosts the
+	# Confirm button that appears once cards are selected.
+	if not _roll_in_progress:
+		_roll_discard_mode = false
+		_roll_type_label.text = "Tap cards to discard"
+		_roll_node.visible = false
+		_roll_btn.visible = false
+		_roll_confirm_btn.visible = false
+		_roll_cancel_btn.visible = true
+		_roll_panel.visible = true
+		move_child(_roll_panel, get_child_count() - 1)
 
 # ─── Placement UI ──────────────────────────────────────────────
 
@@ -655,3 +666,65 @@ func _on_game_over(winner: int) -> void:
 	_turn_overlay_gen += 1
 	_set_all_action_buttons_hidden()
 	_waiting_overlay.visible = false
+	_show_game_over_panel(winner)
+
+## Victory screen with exits — without it the player is stranded on the board
+func _show_game_over_panel(winner: int) -> void:
+	# Clear leftover popups (roll panel, tutorial) so only the victory shows
+	_roll_panel.visible = false
+	var panel := PanelContainer.new()
+	panel.name = "GameOverPanel"
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.05, 0.12, 0.95)
+	style.border_width_left = 2
+	style.border_width_right = 2
+	style.border_width_top = 2
+	style.border_width_bottom = 2
+	style.border_color = Color(1.0, 0.85, 0.3, 1.0)
+	style.corner_radius_top_left = 10
+	style.corner_radius_top_right = 10
+	style.corner_radius_bottom_left = 10
+	style.corner_radius_bottom_right = 10
+	style.content_margin_left = 24
+	style.content_margin_right = 24
+	style.content_margin_top = 18
+	style.content_margin_bottom = 18
+	panel.add_theme_stylebox_override("panel", style)
+	panel.position = Vector2(416, 214)
+	panel.size = Vector2(320, 220)
+	add_child(panel)
+	move_child(panel, get_child_count() - 1)
+
+	var vbox := VBoxContainer.new()
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_theme_constant_override("separation", 12)
+	panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "🏆 Player %d Wins!" % winner
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 26)
+	title.add_theme_color_override("font_color", Color(1.0, 0.9, 0.4))
+	vbox.add_child(title)
+
+	var stats := Label.new()
+	stats.text = "Pawns — P1: %d · P2: %d" % [GameManager.pawn_count[1], GameManager.pawn_count[2]]
+	stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stats.add_theme_font_size_override("font_size", 14)
+	stats.add_theme_color_override("font_color", Color(0.75, 0.75, 0.85))
+	vbox.add_child(stats)
+
+	var again_btn := Button.new()
+	again_btn.text = "Play Again"
+	again_btn.pressed.connect(func():
+		panel.queue_free()
+		turn_overlay.visible = false
+		get_tree().reload_current_scene())
+	vbox.add_child(again_btn)
+
+	var menu_btn := Button.new()
+	menu_btn.text = "Main Menu"
+	menu_btn.pressed.connect(func():
+		panel.queue_free()
+		get_tree().change_scene_to_file("res://scenes/ui/lobby.tscn"))
+	vbox.add_child(menu_btn)
