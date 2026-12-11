@@ -1,0 +1,31 @@
+[gd_resource type="Resource" script_class="TutorialPuzzle" format=3 uid="uid://ca4vmkejkk5nn"]
+
+[ext_resource type="Script" uid="uid://cssjrngmc3a7j" path="res://scripts/tutorial/tutorial_puzzle.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = "beginner_06"
+category = 2
+title = "Defensive Formation"
+objective = "Defend successfully using your 2 allies"
+learning_goal = "Defenders also benefit from adjacency"
+board_state = {
+Vector2i(2, 4): 1,
+Vector2i(3, 4): 1,
+Vector2i(3, 5): 1,
+Vector2i(4, 4): 2,
+Vector2i(5, 4): 2
+}
+current_player = 2
+hand_p1 = Array[int]([2])
+hand_p2 = Array[int]([1])
+fixed_attack_roll = 5
+fixed_defense_roll = 7
+victory_type = 2
+victory_params = {
+"min_pawns": 3,
+"player": 1
+}
+max_turns = 1
+hints = Array[String](["Your pawn at (3,4) has 2 adjacent allies", "This gives you 1d8 for defense", "Your defense die is as good as the attacker's!"])
+solution_description = "Play defense card - defender has 2 allies, should win"

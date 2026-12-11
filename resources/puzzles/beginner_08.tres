@@ -1,0 +1,27 @@
+[gd_resource type="Resource" script_class="TutorialPuzzle" format=3 uid="uid://c81jtyhqf5jag"]
+
+[ext_resource type="Script" uid="uid://cssjrngmc3a7j" path="res://scripts/tutorial/tutorial_puzzle.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = "beginner_08"
+category = 3
+title = "Divide and Conquer"
+objective = "Position one pawn adjacent, then attack"
+learning_goal = "Sequencing movement before attack"
+board_state = {
+Vector2i(1, 5): 1,
+Vector2i(2, 3): 2,
+Vector2i(3, 3): 2,
+Vector2i(4, 5): 1
+}
+hand_p1 = Array[int]([0, 1])
+movement_points = 2
+fixed_attack_roll = 4
+victory_type = 1
+victory_params = {
+"targets": [Vector2i(2, 3)]
+}
+max_turns = 2
+hints = Array[String](["Move one pawn next to an enemy first", "Then play attack card next turn", "Focus on one enemy at a time"])
+solution_description = "Move pawn from (1,5) towards (2,3), then attack in turn 2"

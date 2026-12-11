@@ -1,0 +1,20 @@
+[gd_resource type="Resource" script_class="TutorialPuzzle" format=3 uid="uid://co4ro7qh7hted"]
+
+[ext_resource type="Script" uid="uid://cssjrngmc3a7j" path="res://scripts/tutorial/tutorial_puzzle.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = "beginner_03"
+category = 1
+title = "The Hunt Begins"
+objective = "Attack the enemy pawn"
+learning_goal = "Adjacency requirement for attacks"
+board_state = {
+Vector2i(2, 4): 1,
+Vector2i(3, 3): 2
+}
+hand_p1 = Array[int]([1])
+fixed_attack_roll = 4
+max_turns = 1
+hints = Array[String](["Play the Attack card from your hand", "Your pawn must be next to an enemy to attack", "Click your pawn, then click the enemy"])
+solution_description = "Play attack card, select pawn at (2,4), target enemy at (3,3)"

@@ -1,0 +1,28 @@
+[gd_scene format=3 uid="uid://1wvgdxs52ksi"]
+
+[ext_resource type="Script" uid="uid://cqdqex0jf1eaj" path="res://scripts/ui/components/action_panel.gd" id="1_rdt5p"]
+
+[node name="ActionPanel" type="PanelContainer" unique_id=1662767673]
+custom_minimum_size = Vector2(240, 96)
+script = ExtResource("1_rdt5p")
+
+[node name="VBox" type="VBoxContainer" parent="." unique_id=1617690315]
+layout_mode = 2
+theme_override_constants/separation = 4
+alignment = 1
+
+[node name="DiscardPassBtn" type="Button" parent="VBox" unique_id=1292441483]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Discard & Pass"
+
+[node name="DoneBtn" type="Button" parent="VBox" unique_id=625806168]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Done"
+
+[node name="PlacementConfirmBtn" type="Button" parent="VBox" unique_id=1628211475]
+visible = false
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Confirm Placement"

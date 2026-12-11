@@ -93,17 +93,17 @@ func _add_audio_bus(params: Dictionary) -> Dictionary:
 	AudioServer.set_bus_name(idx, bus_name)
 
 	if params.has("volume_db"):
-		AudioServer.set_bus_volume_db(idx, float(params["volume_db"]))
+		AudioServer.set_bus_volume_db(idx, optional_float(params, "volume_db"))
 
 	var send: String = optional_string(params, "send", "")
 	if not send.is_empty():
 		AudioServer.set_bus_send(idx, send)
 
 	if params.has("solo"):
-		AudioServer.set_bus_solo(idx, bool(params["solo"]))
+		AudioServer.set_bus_solo(idx, optional_bool(params, "solo"))
 
 	if params.has("mute"):
-		AudioServer.set_bus_mute(idx, bool(params["mute"]))
+		AudioServer.set_bus_mute(idx, optional_bool(params, "mute"))
 
 	return success({"name": bus_name, "index": idx, "bus_count": AudioServer.bus_count})
 
@@ -121,19 +121,19 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 	var changes := 0
 
 	if params.has("volume_db"):
-		AudioServer.set_bus_volume_db(idx, float(params["volume_db"]))
+		AudioServer.set_bus_volume_db(idx, optional_float(params, "volume_db"))
 		changes += 1
 
 	if params.has("solo"):
-		AudioServer.set_bus_solo(idx, bool(params["solo"]))
+		AudioServer.set_bus_solo(idx, optional_bool(params, "solo"))
 		changes += 1
 
 	if params.has("mute"):
-		AudioServer.set_bus_mute(idx, bool(params["mute"]))
+		AudioServer.set_bus_mute(idx, optional_bool(params, "mute"))
 		changes += 1
 
 	if params.has("bypass_effects"):
-		AudioServer.set_bus_bypass_effects(idx, bool(params["bypass_effects"]))
+		AudioServer.set_bus_bypass_effects(idx, optional_bool(params, "bypass_effects"))
 		changes += 1
 
 	var send: String = optional_string(params, "send", "")
@@ -248,7 +248,7 @@ func _add_audio_bus_effect(params: Dictionary) -> Dictionary:
 		"distortion":
 			var e := AudioEffectDistortion.new()
 			if effect_params.has("mode"):
-				e.mode = int(effect_params["mode"])
+					e.mode = int(effect_params["mode"]) as AudioEffectDistortion.Mode
 			if effect_params.has("pre_gain"):
 				e.pre_gain = float(effect_params["pre_gain"])
 			if effect_params.has("post_gain"):
@@ -316,6 +316,9 @@ func _add_audio_player(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(node_path)
 	if parent == null:
 		return error_not_found("Node at '%s'" % node_path)
+	var root := get_edited_root()
+	if root == null:
+		return error_no_scene()
 
 	var player: Node = null
 	match player_type:
@@ -344,33 +347,32 @@ func _add_audio_player(params: Dictionary) -> Dictionary:
 
 	# Common properties
 	if params.has("volume_db"):
-		player.set("volume_db", float(params["volume_db"]))
+		player.set("volume_db", optional_float(params, "volume_db"))
 
 	var bus: String = optional_string(params, "bus", "")
 	if not bus.is_empty():
 		player.set("bus", bus)
 
 	if params.has("autoplay"):
-		player.set("autoplay", bool(params["autoplay"]))
+		player.set("autoplay", optional_bool(params, "autoplay"))
 
 	# 2D-specific properties
 	if player is AudioStreamPlayer2D:
 		if params.has("max_distance"):
-			(player as AudioStreamPlayer2D).max_distance = float(params["max_distance"])
+			(player as AudioStreamPlayer2D).max_distance = optional_float(params, "max_distance")
 		if params.has("attenuation"):
-			(player as AudioStreamPlayer2D).attenuation = float(params["attenuation"])
+			(player as AudioStreamPlayer2D).attenuation = optional_float(params, "attenuation")
 
 	# 3D-specific properties
 	if player is AudioStreamPlayer3D:
 		if params.has("max_distance"):
-			(player as AudioStreamPlayer3D).max_distance = float(params["max_distance"])
+			(player as AudioStreamPlayer3D).max_distance = optional_float(params, "max_distance")
 		if params.has("attenuation_model"):
-			(player as AudioStreamPlayer3D).attenuation_model = int(params["attenuation_model"])
+			(player as AudioStreamPlayer3D).attenuation_model = optional_int(params, "attenuation_model") as AudioStreamPlayer3D.AttenuationModel
 		if params.has("unit_size"):
-			(player as AudioStreamPlayer3D).unit_size = float(params["unit_size"])
+			(player as AudioStreamPlayer3D).unit_size = optional_float(params, "unit_size")
 
-	parent.add_child(player)
-	player.owner = get_edited_root()
+	add_child_with_undo(parent, player, root, "MCP: Add audio player")
 
 	return success({
 		"name": player_name,

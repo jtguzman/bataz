@@ -1,0 +1,31 @@
+[gd_resource type="Resource" script_class="TutorialPuzzle" format=3 uid="uid://b6v3u48ouvjlv"]
+
+[ext_resource type="Script" uid="uid://cssjrngmc3a7j" path="res://scripts/tutorial/tutorial_puzzle.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = "beginner_11"
+category = 2
+title = "Pass or Defend?"
+objective = "Choose wisely - sometimes passing is better"
+learning_goal = "Knowing when NOT to play defense"
+board_state = {
+Vector2i(1, 4): 2,
+Vector2i(2, 3): 2,
+Vector2i(2, 4): 2,
+Vector2i(2, 5): 1,
+Vector2i(3, 4): 2
+}
+current_player = 2
+hand_p1 = Array[int]([2])
+hand_p2 = Array[int]([1])
+fixed_attack_roll = 11
+fixed_defense_roll = 3
+victory_type = 2
+victory_params = {
+"min_pawns": 0,
+"player": 1
+}
+max_turns = 1
+hints = Array[String](["Look at the dice - enemy has 1d12 (3 allies), you have 1d4 (0 allies)", "Your max roll is 4, enemy rolled 11", "Passing saves your Defense card for a better situation"])
+solution_description = "Pass on defense - the dice make winning impossible"

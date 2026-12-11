@@ -1,0 +1,23 @@
+[gd_scene format=3 uid="uid://dehtqjyhn2the"]
+
+[ext_resource type="Script" uid="uid://h1yq4l8oudjk" path="res://scripts/ui/components/history_panel.gd" id="1_23lpw"]
+
+[node name="HistoryPanel" type="PanelContainer" unique_id=788413466]
+custom_minimum_size = Vector2(242, 480)
+script = ExtResource("1_23lpw")
+
+[node name="VBox" type="VBoxContainer" parent="." unique_id=1197218821]
+layout_mode = 2
+
+[node name="Title" type="Label" parent="VBox" unique_id=435568720]
+layout_mode = 2
+text = "History"
+horizontal_alignment = 1
+
+[node name="ScrollContainer" type="ScrollContainer" parent="VBox" unique_id=675264569]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="List" type="VBoxContainer" parent="VBox/ScrollContainer" unique_id=1894433273]
+layout_mode = 2
+size_flags_horizontal = 3

@@ -1,0 +1,22 @@
+[gd_resource type="Resource" script_class="TutorialPuzzle" format=3 uid="uid://bh1jmsgkqqswc"]
+
+[ext_resource type="Script" uid="uid://cssjrngmc3a7j" path="res://scripts/tutorial/tutorial_puzzle.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = "beginner_12"
+category = 3
+title = "Victory Condition"
+objective = "Eliminate all enemy pawns to win"
+learning_goal = "Understanding the win condition"
+board_state = {
+Vector2i(2, 4): 1,
+Vector2i(3, 3): 2,
+Vector2i(4, 5): 2
+}
+hand_p1 = Array[int]([0, 1, 1])
+movement_points = 2
+fixed_attack_roll = 5
+max_turns = 3
+hints = Array[String](["You need to eliminate both enemies", "Move adjacent to each enemy first", "Then attack them one by one"])
+solution_description = "Move to enemies, attack twice over 3 turns"

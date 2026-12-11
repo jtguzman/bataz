@@ -12,6 +12,7 @@ func get_commands() -> Dictionary:
 		"assert_screen_text": _assert_screen_text,
 		"run_stress_test": _run_stress_test,
 		"get_test_report": _get_test_report,
+		"set_game_speed": _set_game_speed,
 	}
 
 
@@ -44,17 +45,29 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 
 	# Play scene if requested
 	if not scene_path.is_empty():
+		# Validate before touching the running game.
+		if scene_path != "main" and scene_path != "current":
+			if not FileAccess.file_exists(scene_path):
+				return error_not_found("Scene file '%s'" % scene_path)
+			var ext := scene_path.get_extension().to_lower()
+			if ext != "tscn" and ext != "scn":
+				return error_invalid_params("'%s' is not a scene file (.tscn/.scn)" % scene_path)
 		if ei.is_playing_scene():
+			# Same as stop_scene: end the session so waiting writers cannot
+			# publish into the next game.
+			bump_play_session()
 			ei.stop_playing_scene()
 			await get_tree().create_timer(0.5).timeout
 
+		# Starting a game can save first ("save before running"); protect
+		# script buffers against a failed implicit save.
+		await leave_message_queue_flush()
+		protect_script_buffers_before_save()
 		if scene_path == "main":
 			ei.play_main_scene()
 		elif scene_path == "current":
 			ei.play_current_scene()
 		else:
-			if not FileAccess.file_exists(scene_path):
-				return error_not_found("Scene file '%s'" % scene_path)
 			ei.play_custom_scene(scene_path)
 
 		# Wait for game to start
@@ -85,6 +98,10 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 			"input":
 				var input_result := await _execute_input_step(step)
 				step_result.merge(input_result)
+				# An input step that could not be sent is an error; the
+				# scenario must not report all_passed without its input.
+				if input_result.has("error"):
+					error_count += 1
 
 			"wait":
 				var wait_result := await _execute_wait_step(step)
@@ -97,6 +114,9 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 					pass_count += 1
 				else:
 					fail_count += 1
+				# Only assertion steps carry a verdict — store just these for
+				# get_test_report (input/wait/screenshot steps have no "passed").
+				_test_results.append(step_result)
 
 			"screenshot":
 				var screenshot_result := await _send_game_command("capture_frames", {
@@ -133,9 +153,6 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 		"results": results,
 	}
 
-	# Store results for get_test_report
-	_test_results.append_array(results)
-
 	return success(summary)
 
 
@@ -167,11 +184,15 @@ func _assert_node_state(params: Dictionary) -> Dictionary:
 		"operator": operator,
 	}, 5.0)
 
-	# Store for test report
-	if result.has("result"):
-		_test_results.append(result["result"])
+	if result.has("error"):
+		return result
 
-	return result
+	# The game reply is wrapped twice ({"result": {"result": {...}}}) — unwrap
+	# defensively before storing/returning so "passed" sits at the top level.
+	var payload := unwrap_game_result(result)
+	if payload.has("passed"):
+		_test_results.append(payload)
+	return success(payload)
 
 
 func _assert_screen_text(params: Dictionary) -> Dictionary:
@@ -248,7 +269,7 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 	## Run rapid random inputs for N seconds and check for crashes.
 	## Returns frame count, timing, and any errors from game output.
 
-	var duration: float = float(params.get("duration", 5.0))
+	var duration: float = optional_float(params, "duration", 5.0)
 	if duration <= 0 or duration > 60:
 		return error_invalid_params("Duration must be between 0 and 60 seconds")
 
@@ -269,6 +290,11 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 		actions.append(str(action))
 
 	var events_sent: int = 0
+	var last_ack := ""
+	var batches_unconfirmed := 0
+	# Tags this run's batches, so cancelling them cannot touch other input.
+	var stress_group := "stress_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var stopped_early := false
 	var start_time := Time.get_ticks_msec()
 	var duration_ms := int(duration * 1000.0)
 
@@ -300,19 +326,45 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 				"strength": 0.0,
 			})
 
-		# Write input commands directly (same as input_commands)
-		var json := JSON.stringify({
+		# Backpressure: wait until the game has dispatched the previous batch.
+		# The game plays one event per frame, so at low frame rates batches
+		# sent on a fixed timer piled up and kept firing after the test had
+		# reported completion.
+		if not last_ack.is_empty():
+			if not await _await_input_ack(last_ack, 2.0):
+				# The game is not keeping up (very low frame rate, paused):
+				# sending more would only grow its queue. Stop here; the batch
+				# gets its final wait (and is counted once) after the loop.
+				stopped_early = true
+				break
+			last_ack = ""
+		# The wait above may have run past the requested duration; do not
+		# start another batch after it.
+		if Time.get_ticks_msec() - start_time >= duration_ms:
+			break
+		var ack_id := "%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+		var sent: Dictionary = await write_input_payload({
 			"sequence_events": batch,
 			"frame_delay": 1,
+			"ack_id": ack_id,
+			"cancel_group": stress_group,
 		})
-		var file := FileAccess.open("user://mcp_input_commands", FileAccess.WRITE)
-		if file:
-			file.store_string(json)
-			file.close()
-			events_sent += batch.size()
-
+		if not sent.is_empty():
+			# Never overwrite input the game has not read yet.
+			stopped_early = true
+			break
+		events_sent += batch.size()
+		last_ack = ack_id
 		await get_tree().create_timer(0.1).timeout
 
+	# Let the final batch play out before counting errors, so errors it
+	# causes are included and nothing keeps firing into the next test.
+	var input_cancelled := false
+	if not last_ack.is_empty() and not await _await_input_ack(last_ack, 5.0):
+		batches_unconfirmed += 1
+		# Still not played out: cancel what is queued (releasing its actions)
+		# so nothing keeps firing into whatever runs next.
+		input_cancelled = await _cancel_game_input_queue(stress_group)
 	var elapsed := (Time.get_ticks_msec() - start_time) / 1000.0
 	var final_errors := _count_log_errors()
 	var new_errors := final_errors - initial_errors
@@ -327,7 +379,33 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 		"events_sent": events_sent,
 		"new_errors": new_errors,
 		"game_still_running": still_running,
+		"batches_unconfirmed": batches_unconfirmed,
+		"stopped_early": stopped_early,
+		"input_cancelled": input_cancelled,
 	})
+
+
+## Asks the game to drop this run's queued input (cancel_group) and deliver
+## the releases it still owed. Returns true once the game confirms.
+func _cancel_game_input_queue(group: String) -> bool:
+	var ack_id := "%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var sent: Dictionary = await write_input_payload({"cancel_input_queue": true, "ack_id": ack_id, "cancel_group": group})
+	if not sent.is_empty():
+		return false
+	return await _await_input_ack(ack_id, 5.0)
+
+
+## Waits for the game's completion ack of an input payload (see
+## mcp_input_service.gd). Returns false on timeout; the ack file is removed.
+func _await_input_ack(ack_id: String, timeout_sec: float) -> bool:
+	var path := "user://mcp_input_ack_%s" % ack_id
+	var deadline := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
+	while not FileAccess.file_exists(path) and Time.get_ticks_msec() < deadline:
+		await get_tree().create_timer(0.02).timeout
+	if not FileAccess.file_exists(path):
+		return false
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	return true
 
 
 func _get_test_report(params: Dictionary) -> Dictionary:
@@ -341,19 +419,25 @@ func _get_test_report(params: Dictionary) -> Dictionary:
 	var details: Array[Dictionary] = []
 
 	for result: Dictionary in _test_results:
-		var passed: bool = result.get("passed", false)
-		if passed:
+		# Unwrap defensively and skip entries that carry no verdict
+		# (input/wait/screenshot steps are not assertions).
+		var entry := unwrap_game_result(result)
+		if not entry.has("passed"):
+			continue
+		if entry.get("passed", false):
 			pass_count += 1
 		else:
 			fail_count += 1
-		details.append(result)
+		details.append(entry)
 
+	var total := pass_count + fail_count
 	var report := {
-		"total": _test_results.size(),
+		"total": total,
 		"passed": pass_count,
 		"failed": fail_count,
-		"pass_rate": ("%.1f%%" % (100.0 * pass_count / _test_results.size())) if not _test_results.is_empty() else "N/A",
-		"all_passed": fail_count == 0 and not _test_results.is_empty(),
+		"pass_rate": ("%.1f%%" % (100.0 * pass_count / total)) if total > 0 else "N/A",
+		"all_passed": fail_count == 0 and total > 0,
+		"no_results": total == 0,
 		"details": details,
 	}
 
@@ -395,18 +479,27 @@ func _execute_input_step(step: Dictionary) -> Dictionary:
 			"ctrl": step.get("ctrl", false),
 			"alt": step.get("alt", false),
 		})
+		# Auto-release if pressed, mirroring the action branch — otherwise the
+		# key stays held for the rest of the session and corrupts later steps
+		if pressed and step.get("auto_release", true):
+			events.append({
+				"type": "key",
+				"keycode": str(step["keycode"]),
+				"pressed": false,
+				"shift": step.get("shift", false),
+				"ctrl": step.get("ctrl", false),
+				"alt": step.get("alt", false),
+			})
 	else:
 		return {"error": "Input step requires 'action' or 'keycode'"}
 
-	var json := JSON.stringify({
+	var sent: Dictionary = await write_input_payload({
 		"sequence_events": events,
 		"frame_delay": int(step.get("frame_delay", 1)),
 	})
-	var file := FileAccess.open("user://mcp_input_commands", FileAccess.WRITE)
-	if file == null:
-		return {"error": "Failed to write input commands"}
-	file.store_string(json)
-	file.close()
+	if not sent.is_empty():
+		var err_info: Variant = sent.get("error")
+		return {"error": str((err_info as Dictionary).get("message", "Failed to write input commands")) if err_info is Dictionary else "Failed to write input commands"}
 
 	return {"sent": true, "event_count": events.size()}
 
@@ -443,14 +536,16 @@ func _execute_assert_step(step: Dictionary) -> Dictionary:
 
 		var expected_text: String = str(step["text"])
 		var partial: bool = step.get("partial", true) as bool
+		# "assert_type" (not "type") so the caller's step_result.merge() cannot
+		# collide with the step's own "type": "assert" key
 		for element: Dictionary in elements:
 			var element_text: String = str(element.get("text", ""))
 			if partial and element_text.contains(expected_text):
-				return {"passed": true, "type": "screen_text", "expected": expected_text, "found_in": element_text}
+				return {"passed": true, "assert_type": "screen_text", "expected": expected_text, "found_in": element_text}
 			elif not partial and element_text == expected_text:
-				return {"passed": true, "type": "screen_text", "expected": expected_text, "found_in": element_text}
+				return {"passed": true, "assert_type": "screen_text", "expected": expected_text, "found_in": element_text}
 
-		return {"passed": false, "type": "screen_text", "expected": expected_text, "error": "Text not found on screen"}
+		return {"passed": false, "assert_type": "screen_text", "expected": expected_text, "error": "Text not found on screen"}
 
 	elif step.has("node_path") and step.has("property"):
 		# Node state assertion
@@ -460,10 +555,12 @@ func _execute_assert_step(step: Dictionary) -> Dictionary:
 			"expected": step.get("expected", null),
 			"operator": str(step.get("operator", "eq")),
 		}, 5.0)
-		if result.has("result"):
-			return result["result"]
-		elif result.has("error"):
+		if result.has("error"):
 			return {"passed": false, "error": str(result["error"])}
+		# Game replies are double-wrapped — unwrap until "passed" surfaces
+		var payload := unwrap_game_result(result)
+		if payload.has("passed"):
+			return payload
 		return {"passed": false, "error": "Unknown assertion error"}
 
 	else:
@@ -473,94 +570,31 @@ func _execute_assert_step(step: Dictionary) -> Dictionary:
 # ── IPC Helper ────────────────────────────────────────────────────────────────
 
 func _send_game_command(command: String, params: Dictionary = {}, timeout_sec: float = 5.0) -> Dictionary:
-	var ei := get_editor()
-	if not ei.is_playing_scene():
-		return error(-32000, "No scene is currently playing", {"suggestion": "Use play_scene first"})
+	# Delegates to the shared helper in base_command.gd, which serialises game
+	# commands (one request/response file pair) and tags each request with an
+	# id. This file used to carry its own copy without either, so a command
+	# from another file could overwrite a running capture's request or take
+	# its reply.
+	return await send_game_command(command, params, timeout_sec)
 
-	var user_dir := get_game_user_dir()
-	var request_path := user_dir + "/mcp_game_request"
-	var response_path := user_dir + "/mcp_game_response"
+func _set_game_speed(params: Dictionary) -> Dictionary:
+	## Read or set Engine.time_scale in the running game. With `scale` omitted
+	## (or null) it only reports the current values. The game clamps the value
+	## to its allowed range and reports whether it did.
+	var cmd_params := {}
+	var raw: Variant = params.get("scale", null)
+	if raw != null:
+		if not (raw is float or raw is int):
+			return error_invalid_params("scale must be a number, got %s" % type_string(typeof(raw)))
+		var scale := float(raw)
+		if is_nan(scale) or is_inf(scale):
+			return error_invalid_params("scale must be a finite number")
+		cmd_params["scale"] = scale
 
-	# Clean stale response
-	if FileAccess.file_exists(response_path):
-		DirAccess.remove_absolute(response_path)
-
-	# Write request
-	var request_data := JSON.stringify({"command": command, "params": params})
-	var req := FileAccess.open(request_path, FileAccess.WRITE)
-	if req == null:
-		return error_internal("Could not create game request file")
-	req.store_string(request_data)
-	req.close()
-
-	# Poll for response
-	var attempts := int(timeout_sec / 0.1)
-	while attempts > 0:
-		await get_tree().create_timer(0.1).timeout
-		if FileAccess.file_exists(response_path):
-			break
-		# Check if game is still running
-		if not ei.is_playing_scene():
-			if FileAccess.file_exists(request_path):
-				DirAccess.remove_absolute(request_path)
-			return error(-32000, "Game stopped during command execution")
-		attempts -= 1
-
-	if not FileAccess.file_exists(response_path):
-		# Try to auto-resume the debugger
-		if ei.is_playing_scene():
-			_try_debugger_continue()
-			for _retry in 20:
-				await get_tree().create_timer(0.1).timeout
-				if FileAccess.file_exists(response_path):
-					break
-
-	if not FileAccess.file_exists(response_path):
-		if FileAccess.file_exists(request_path):
-			DirAccess.remove_absolute(request_path)
-		return error(-32000, "Game command timed out after %.1fs" % timeout_sec, {
-			"suggestion": "Ensure the game is running and MCPGameInspector autoload is active",
-		})
-
-	# Read response
-	var file := FileAccess.open(response_path, FileAccess.READ)
-	if file == null:
-		return error_internal("Could not read game response file")
-	var text := file.get_as_text()
-	file.close()
-	DirAccess.remove_absolute(response_path)
-
-	var parsed = JSON.parse_string(text)
-	if parsed == null or not parsed is Dictionary:
-		return error_internal("Invalid response JSON from game")
-
-	if parsed.has("error"):
-		return error(-32000, str(parsed["error"]))
-
-	return success(parsed)
-
-
-## Press the debugger "Continue" button to resume a paused game process.
-func _try_debugger_continue() -> void:
-	var base := EditorInterface.get_base_control()
-	if base == null:
-		return
-	var queue: Array[Node] = [base]
-	while not queue.is_empty():
-		var node := queue.pop_front()
-		if node.get_class() == "ScriptEditorDebugger":
-			var inner: Array[Node] = [node]
-			while not inner.is_empty():
-				var n := inner.pop_front()
-				if n is Button and n.tooltip_text == "Continue":
-					n.emit_signal("pressed")
-					push_warning("[MCP] Auto-resumed debugger after runtime error")
-					return
-				for c in n.get_children():
-					inner.append(c)
-			return
-		for child in node.get_children():
-			queue.append(child)
+	var result := await send_game_command("set_game_speed", cmd_params, 5.0)
+	if result.has("error"):
+		return result
+	return success(unwrap_game_result(result))
 
 
 # ── Utility ───────────────────────────────────────────────────────────────────

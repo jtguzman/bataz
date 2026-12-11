@@ -1,0 +1,39 @@
+[gd_scene format=3 uid="uid://djamcb2blcf8x"]
+
+[ext_resource type="Script" uid="uid://ir4wqifefo12" path="res://scripts/ui/components/info_panel.gd" id="1_3n3ig"]
+
+[node name="InfoPanel" type="PanelContainer" unique_id=1185785366]
+custom_minimum_size = Vector2(242, 168)
+script = ExtResource("1_3n3ig")
+
+[node name="VBox" type="VBoxContainer" parent="." unique_id=1588074450]
+layout_mode = 2
+alignment = 1
+
+[node name="DiceTypeLabel" type="Label" parent="VBox" unique_id=80037021]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="DiceResultLabel" type="Label" parent="VBox" unique_id=1976167063]
+layout_mode = 2
+theme_override_font_sizes/font_size = 34
+horizontal_alignment = 1
+
+[node name="DefenseTitle" type="Label" parent="VBox" unique_id=1468985958]
+visible = false
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.8, 0.3019608, 1)
+theme_override_font_sizes/font_size = 13
+horizontal_alignment = 1
+
+[node name="DefensePlayBtn" type="Button" parent="VBox" unique_id=275783410]
+visible = false
+layout_mode = 2
+text = "Play Defense Card"
+
+[node name="DefensePassBtn" type="Button" parent="VBox" unique_id=95269861]
+visible = false
+layout_mode = 2
+text = "Pass (take hit)"

@@ -383,3 +383,60 @@ func _on_restart_requested() -> void:
 func _on_back_to_menu_requested() -> void:
 	print("[Main] Returning to menu")
 	get_tree().change_scene_to_file("res://scenes/ui/lobby.tscn")
+
+
+
+
+# ── Online test harness v2 (debug autorun, --online-test=CODE after --) ─────
+func _enter_tree() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--online-test="):
+			set_meta("online_test_room", a.get_slice("=", 1))
+			call_deferred("_run_online_test")
+
+func _olog(t: String) -> void:
+	var path := "user://p2_client.log"
+	var f := FileAccess.open(path, FileAccess.READ_WRITE if FileAccess.file_exists(path) else FileAccess.WRITE)
+	if f == null: return
+	f.seek_end(); f.store_line("[%8.2f] %s" % [Time.get_ticks_msec() / 1000.0, t]); f.close()
+
+func _shot_png(shot_name: String) -> void:
+	var img := get_viewport().get_texture().get_image()
+	if img: img.save_png("res://.test_shots/" + shot_name)
+
+func _run_online_test() -> void:
+	var nm := get_node("/root/NetworkManager")
+	var code := ""
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--online-test="):
+			code = a.get_slice("=", 1)
+	_olog("boot room=%s" % code)
+	nm.game_start.connect(func(slot: int) -> void:
+		_olog("game_start slot=%d" % slot)
+		await get_tree().create_timer(1.0).timeout
+		for c in [Vector2i(0,0), Vector2i(1,0), Vector2i(2,0), Vector2i(0,1), Vector2i(1,1), Vector2i(2,1)]:
+			nm.place_pawn(c.x, c.y)
+			await get_tree().create_timer(0.3).timeout
+		nm.confirm_placement()
+		_olog("p2 auto-placed"))
+	nm.attack_roll_received.connect(func(r: int, s: int) -> void: _olog("recv atk_roll=%d sides=%d" % [r, s]))
+	nm.defense_roll_received.connect(func(r: int, s: int) -> void: _olog("recv def_roll=%d sides=%d" % [r, s]))
+	nm.defense_response_received.connect(func(p: bool, i: int) -> void: _olog("recv defense=%s idx=%d" % [p, i]))
+	nm.event_logged.connect(func(t: String) -> void: _olog("evt: " + t))
+	nm.opponent_disconnected.connect(func() -> void: _olog("opponent_disconnected"))
+	var dc := get_node_or_null("/root/DefenseController")
+	if dc and dc.has_signal("defense_prompted"):
+		dc.defense_prompted.connect(func() -> void:
+			await get_tree().create_timer(0.8).timeout
+			dc.handle_defense_choice(true, 0)
+			_shot_png("p2_defense_shot.png")
+			_olog("auto-defended idx=0"))
+	await get_tree().change_scene_to_file("res://scenes/ui/lobby.tscn")
+	await get_tree().process_frame
+	nm.connect_online()
+	nm.join_room(code)
+	await get_tree().create_timer(45.0).timeout
+	var tm := get_node("/root/TurnManager")
+	_olog("window_end player=%d phase=%s" % [tm.current_player, tm.Phase.keys()[tm.phase]])
+	_shot_png("p2_sync_check.png")
+	_olog("TEST_WINDOW_DONE")

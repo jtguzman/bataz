@@ -12,7 +12,7 @@ config_version=5
 
 config/name="Bataz"
 run/main_scene="res://scenes/ui/lobby.tscn"
-config/features=PackedStringArray("4.6", "GL Compatibility")
+config/features=PackedStringArray("4.8", "GL Compatibility")
 config/icon="res://icon.svg"
 
 [autoload]
@@ -21,6 +21,11 @@ CardSystem="*res://scripts/cards/card_system.gd"
 TurnManager="*res://scripts/game/turn_manager.gd"
 GameManager="*res://scripts/game/game_manager.gd"
 NetworkManager="*res://scripts/network/network_manager.gd"
+GameConfig="*res://scripts/game/game_config.gd"
+TutorialManager="*res://scripts/tutorial/tutorial_manager.gd"
+SettingsManager="*res://scripts/settings/settings_manager.gd"
+PlayerStats="*res://scripts/progression/player_stats.gd"
+PuzzleProgress="*res://scripts/tutorial/puzzle_progress.gd"
 MCPScreenshot="*res://addons/godot_mcp/mcp_screenshot_service.gd"
 MCPInputService="*res://addons/godot_mcp/mcp_input_service.gd"
 MCPGameInspector="*res://addons/godot_mcp/mcp_game_inspector_service.gd"

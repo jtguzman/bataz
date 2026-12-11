@@ -1,0 +1,23 @@
+[gd_resource type="Resource" script_class="TutorialPuzzle" format=3 uid="uid://bnstfj8v1gddc"]
+
+[ext_resource type="Script" uid="uid://cssjrngmc3a7j" path="res://scripts/tutorial/tutorial_puzzle.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = "beginner_01"
+title = "First Steps"
+objective = "Move your pawn one space forward"
+learning_goal = "Learn basic king-like movement"
+board_state = {
+Vector2i(2, 5): 1
+}
+hand_p1 = Array[int]([0])
+movement_points = 1
+victory_type = 3
+victory_params = {
+"player": 1,
+"target_pos": Vector2i(3, 4)
+}
+max_turns = 1
+hints = Array[String](["Click your pawn to select it", "Then click an adjacent empty cell", "Pawns move like a chess king - one cell in any direction"])
+solution_description = "Click the pawn at (2,5), then click (3,4)"

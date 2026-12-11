@@ -1,0 +1,22 @@
+[gd_resource type="Resource" script_class="TutorialPuzzle" format=3 uid="uid://dad1lcrkptgx"]
+
+[ext_resource type="Script" uid="uid://cssjrngmc3a7j" path="res://scripts/tutorial/tutorial_puzzle.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = "beginner_09"
+category = 3
+title = "No Escape"
+objective = "Attack the trapped enemy with maximum allies"
+learning_goal = "Positioning maximizes die advantage"
+board_state = {
+Vector2i(1, 4): 1,
+Vector2i(2, 3): 1,
+Vector2i(2, 4): 2,
+Vector2i(3, 4): 1
+}
+hand_p1 = Array[int]([1])
+fixed_attack_roll = 15
+max_turns = 1
+hints = Array[String](["Count the adjacent allies of each attacking pawn", "The pawn at (2,3) is surrounded by 3 pawns!", "3 allies = 1d10 die"])
+solution_description = "Attack with pawn at (2,3) which has 3 adjacent allies"

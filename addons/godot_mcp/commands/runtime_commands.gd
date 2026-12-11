@@ -25,6 +25,7 @@ func get_commands() -> Dictionary:
 		"find_nearby_nodes": _find_nearby_nodes,
 		"navigate_to": _navigate_to,
 		"move_to": _move_to,
+		"watch_signals": _watch_signals,
 	}
 
 
@@ -84,9 +85,12 @@ func _execute_game_script(params: Dictionary) -> Dictionary:
 	if result[1] != null:
 		return result[1]
 
+	# Code with `await` (timers, signals, frames) runs as a coroutine and is
+	# waited for, so it may need longer than the default.
+	var timeout_sec: float = clampf(optional_float(params, "timeout_sec", 10.0), 1.0, 120.0)
 	return await _send_game_command("execute_script", {
 		"code": result[0],
-	}, 10.0)
+	}, timeout_sec)
 
 
 func _capture_frames(params: Dictionary) -> Dictionary:
@@ -138,14 +142,19 @@ func _stop_recording(params: Dictionary) -> Dictionary:
 
 
 func _replay_recording(params: Dictionary) -> Dictionary:
-	if not params.has("events") or not params["events"] is Array:
-		return error_invalid_params("'events' array is required")
-	var speed: float = float(params.get("speed", 1.0))
+	# `for e: Dictionary in ...` raises on the first non-Dictionary entry,
+	# aborting the handler before it can answer.
+	var events_guard := require_dictionary_array(params, "events")
+	if not events_guard.is_empty():
+		return events_guard
+	var speed: float = optional_float(params, "speed", 1.0)
 
 	# Calculate timeout based on event duration
 	var max_time_ms: int = 0
 	for event_data: Dictionary in params["events"]:
-		var t: int = int(event_data.get("time_ms", 0))
+		# time_ms comes straight from JSON; int() raises on an array or object.
+		var raw_t: Variant = event_data.get("time_ms", 0)
+		var t: int = int(raw_t) if (raw_t is int or raw_t is float or raw_t is bool) else 0
 		if t > max_time_ms:
 			max_time_ms = t
 	var timeout := (max_time_ms / 1000.0 / speed) + 5.0
@@ -214,7 +223,7 @@ func _wait_for_node(params: Dictionary) -> Dictionary:
 	if result[1] != null:
 		return result[1]
 
-	var timeout: float = float(params.get("timeout", 5.0))
+	var timeout: float = optional_float(params, "timeout", 5.0)
 	var poll_frames: int = optional_int(params, "poll_frames", 5)
 
 	return await _send_game_command("wait_for_node", {
@@ -230,7 +239,7 @@ func _find_nearby_nodes(params: Dictionary) -> Dictionary:
 
 	var cmd_params: Dictionary = {"position": params["position"]}
 	if params.has("radius"):
-		cmd_params["radius"] = float(params["radius"])
+		cmd_params["radius"] = optional_float(params, "radius")
 	var type_filter: String = optional_string(params, "type_filter")
 	if not type_filter.is_empty():
 		cmd_params["type_filter"] = type_filter
@@ -238,7 +247,7 @@ func _find_nearby_nodes(params: Dictionary) -> Dictionary:
 	if not group_filter.is_empty():
 		cmd_params["group_filter"] = group_filter
 	if params.has("max_results"):
-		cmd_params["max_results"] = int(params["max_results"])
+		cmd_params["max_results"] = optional_int(params, "max_results")
 
 	return await _send_game_command("find_nearby_nodes", cmd_params)
 
@@ -255,7 +264,7 @@ func _navigate_to(params: Dictionary) -> Dictionary:
 	if not camera_path.is_empty():
 		cmd_params["camera_path"] = camera_path
 	if params.has("move_speed"):
-		cmd_params["move_speed"] = float(params["move_speed"])
+		cmd_params["move_speed"] = optional_float(params, "move_speed")
 
 	return await _send_game_command("navigate_to", cmd_params)
 
@@ -272,110 +281,44 @@ func _move_to(params: Dictionary) -> Dictionary:
 	if not camera_path.is_empty():
 		cmd_params["camera_path"] = camera_path
 	if params.has("arrival_radius"):
-		cmd_params["arrival_radius"] = float(params["arrival_radius"])
+		cmd_params["arrival_radius"] = optional_float(params, "arrival_radius")
 	if params.has("timeout"):
-		cmd_params["timeout"] = float(params["timeout"])
+		cmd_params["timeout"] = optional_float(params, "timeout")
 	if params.has("run"):
-		cmd_params["run"] = bool(params["run"])
+		cmd_params["run"] = optional_bool(params, "run")
 	if params.has("look_at_target"):
-		cmd_params["look_at_target"] = bool(params["look_at_target"])
+		cmd_params["look_at_target"] = optional_bool(params, "look_at_target")
 
 	# Dynamic timeout: game-side timeout + overhead for IPC polling
-	var game_timeout: float = float(params.get("timeout", 15.0))
+	var game_timeout: float = optional_float(params, "timeout", 15.0)
 	var ipc_timeout: float = game_timeout + 5.0
 
 	return await _send_game_command("move_to", cmd_params, ipc_timeout)
 
 
+func _watch_signals(params: Dictionary) -> Dictionary:
+	if not params.has("node_paths") or not params["node_paths"] is Array:
+		return error_invalid_params("Missing required parameter: node_paths (Array)")
+
+	var cmd_params: Dictionary = {"node_paths": params["node_paths"]}
+	if params.has("signal_filter") and params["signal_filter"] is Array:
+		cmd_params["signal_filter"] = params["signal_filter"]
+	var duration_ms: int = optional_int(params, "duration_ms", 5000)
+	cmd_params["duration_ms"] = duration_ms
+
+	# Dynamic timeout: duration + overhead
+	var timeout_sec: float = (duration_ms / 1000.0) + 5.0
+
+	return await _send_game_command("watch_signals", cmd_params, timeout_sec)
+
+
 # ── IPC Helper ────────────────────────────────────────────────────────────────
 
-func _send_game_command(command: String, params: Dictionary, timeout_sec: float = 5.0) -> Dictionary:
-	var ei := get_editor()
-	if not ei.is_playing_scene():
-		return error(-32000, "No scene is currently playing", {"suggestion": "Use play_scene first"})
+func _send_game_command(command: String, params: Dictionary = {}, timeout_sec: float = 5.0) -> Dictionary:
+	# Delegates to the shared helper in base_command.gd, which serialises game
+	# commands (one request/response file pair) and tags each request with an
+	# id. This file used to carry its own copy without either, so a command
+	# from another file could overwrite a running capture's request or take
+	# its reply.
+	return await send_game_command(command, params, timeout_sec)
 
-	var user_dir := get_game_user_dir()
-	var request_path := user_dir + "/mcp_game_request"
-	var response_path := user_dir + "/mcp_game_response"
-
-	# Clean stale response
-	if FileAccess.file_exists(response_path):
-		DirAccess.remove_absolute(response_path)
-
-	# Write request
-	var request_data := JSON.stringify({"command": command, "params": params})
-	var req := FileAccess.open(request_path, FileAccess.WRITE)
-	if req == null:
-		return error_internal("Could not create game request file")
-	req.store_string(request_data)
-	req.close()
-
-	# Poll for response
-	var attempts := int(timeout_sec / 0.1)
-	while attempts > 0:
-		await get_tree().create_timer(0.1).timeout
-		if FileAccess.file_exists(response_path):
-			break
-		# Check if game is still running
-		if not ei.is_playing_scene():
-			if FileAccess.file_exists(request_path):
-				DirAccess.remove_absolute(request_path)
-			return error(-32000, "Game stopped during command execution")
-		attempts -= 1
-
-	if not FileAccess.file_exists(response_path):
-		# Try to auto-resume the debugger (runtime error may have paused the game)
-		if ei.is_playing_scene():
-			_try_debugger_continue()
-			# Give the game a chance to recover and write a response
-			for _retry in 20:
-				await get_tree().create_timer(0.1).timeout
-				if FileAccess.file_exists(response_path):
-					break
-
-	if not FileAccess.file_exists(response_path):
-		if FileAccess.file_exists(request_path):
-			DirAccess.remove_absolute(request_path)
-		return error(-32000, "Game command timed out after %.1fs" % timeout_sec, {
-			"suggestion": "Ensure the game is running and MCPGameInspector autoload is active",
-		})
-
-	# Read response
-	var file := FileAccess.open(response_path, FileAccess.READ)
-	if file == null:
-		return error_internal("Could not read game response file")
-	var text := file.get_as_text()
-	file.close()
-	DirAccess.remove_absolute(response_path)
-
-	var parsed = JSON.parse_string(text)
-	if parsed == null or not parsed is Dictionary:
-		return error_internal("Invalid response JSON from game")
-
-	if parsed.has("error"):
-		return error(-32000, str(parsed["error"]))
-
-	return success(parsed)
-
-
-## Press the debugger "Continue" button to resume a paused game process.
-func _try_debugger_continue() -> void:
-	var base := EditorInterface.get_base_control()
-	if base == null:
-		return
-	var queue: Array[Node] = [base]
-	while not queue.is_empty():
-		var node := queue.pop_front()
-		if node.get_class() == "ScriptEditorDebugger":
-			var inner: Array[Node] = [node]
-			while not inner.is_empty():
-				var n := inner.pop_front()
-				if n is Button and n.tooltip_text == "Continue":
-					n.emit_signal("pressed")
-					push_warning("[MCP] Auto-resumed debugger after runtime error")
-					return
-				for c in n.get_children():
-					inner.append(c)
-			return
-		for child in node.get_children():
-			queue.append(child)

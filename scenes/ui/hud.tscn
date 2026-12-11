@@ -1,6 +1,10 @@
 [gd_scene format=3 uid="uid://wunsaw50fuji"]
 
 [ext_resource type="Script" uid="uid://ss2njst2plk2" path="res://scripts/ui/hud.gd" id="1_0mwgc"]
+[ext_resource type="PackedScene" uid="uid://0twdwp2gkj5e" path="res://scenes/ui/components/hand_panel.tscn" id="2_8qguk"]
+[ext_resource type="PackedScene" uid="uid://djamcb2blcf8x" path="res://scenes/ui/components/info_panel.tscn" id="3_136eg"]
+[ext_resource type="PackedScene" uid="uid://dehtqjyhn2the" path="res://scenes/ui/components/history_panel.tscn" id="4_oj5la"]
+[ext_resource type="PackedScene" uid="uid://1wvgdxs52ksi" path="res://scenes/ui/components/action_panel.tscn" id="5_oj5la"]
 
 [node name="HUD" type="CanvasLayer" unique_id=1209933158]
 script = ExtResource("1_0mwgc")
@@ -28,3 +32,25 @@ offset_bottom = 648.0
 [node name="Label" type="Label" parent="TurnOverlay" unique_id=661729156]
 layout_mode = 2
 text = "Player 1's Turn"
+
+[node name="HandPanel" parent="." unique_id=376265876 instance=ExtResource("2_8qguk")]
+offset_left = 910.0
+offset_top = 20.0
+offset_right = 1130.0
+offset_bottom = 550.0
+
+[node name="InfoPanel" parent="." unique_id=1185785366 instance=ExtResource("3_136eg")]
+custom_minimum_size = Vector2(0, 0)
+offset_top = 480.0
+offset_right = 242.0
+offset_bottom = 648.0
+
+[node name="HistoryPanel" parent="." unique_id=788413466 instance=ExtResource("4_oj5la")]
+custom_minimum_size = Vector2(0, 0)
+offset_right = 242.0
+offset_bottom = 480.0
+
+[node name="ActionPanel" parent="." unique_id=1662767673 instance=ExtResource("5_oj5la")]
+offset_top = 552.0
+offset_right = 240.0
+offset_bottom = 648.0

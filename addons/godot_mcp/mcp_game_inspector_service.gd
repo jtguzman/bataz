@@ -5,10 +5,18 @@ extends Node
 const REQUEST_PATH := "user://mcp_game_request"
 const RESPONSE_PATH := "user://mcp_game_response"
 
-enum State { IDLE, CAPTURING_FRAMES, MONITORING, RECORDING, MOVING_TO }
+enum State { IDLE, CAPTURING_FRAMES, MONITORING, RECORDING, MOVING_TO, WATCHING_SIGNALS }
 
-var _state: State = State.IDLE
+var _state := State.IDLE
 var _pending_command: bool = false  # Crash recovery flag
+## While execute_script waits for code that uses `await`, no response exists
+## yet and that is not a crash. Unix time until which the crash recovery
+## leaves it alone: the request's own deadline, so code that dies inside an
+## await is still reported once the editor has stopped waiting anyway.
+var _awaiting_script_until: float = 0.0
+var _request_id: String = ""  # Echoed back so the editor can correlate replies
+## pid of the editor that sent the current request, echoed in the response.
+var _request_editor_pid := 0
 
 # Frame capture state
 var _capture_frames_remaining: int = 0
@@ -32,6 +40,14 @@ var _monitor_frame_interval: int = 1
 var _monitor_frame_counter: int = 0
 var _monitor_timeline: Array = []  # Array of sample dicts
 
+# Signal watch state
+var _watch_nodes: Array = []  # Array of node paths being watched
+var _watch_signal_filter: Array = []  # Optional signal name filter
+var _watch_log: Array = []  # Array of {time_ms, node, signal, args}
+var _watch_start_msec: int = 0
+var _watch_duration_ms: int = 5000
+var _watch_connections: Array = []  # Array of {node, signal, callable} for cleanup
+
 # Move-to state
 var _moveto_target: Vector3 = Vector3.ZERO
 var _moveto_player: Node3D = null
@@ -39,18 +55,29 @@ var _moveto_camera_pivot: Node3D = null
 var _moveto_arrival_radius: float = 1.5
 var _moveto_timeout: float = 15.0
 var _moveto_elapsed: float = 0.0
+## Wall-clock start of the current move_to; its timeout must not stretch
+## with Engine.time_scale (set_game_speed), or a slowed game keeps the
+## injected movement keys held long after the editor has given up.
+var _moveto_started_ms: int = 0
 var _moveto_run: bool = false
 var _moveto_look_at: bool = true
 var _moveto_keys_held: Array = []  # Track injected keys for guaranteed release
 
 
 func _ready() -> void:
+	# Editor-driven service only — disable it in exported builds rather than
+	# stat'ing user:// every frame in players' games.
+	if not OS.has_feature("editor") or OS.has_environment("GODOT_MCP_HEADLESS_CHILD"):
+		process_mode = Node.PROCESS_MODE_DISABLED
+		set_process(false)
+		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
 
 
 func _process(_delta: float) -> void:
 	# Crash recovery: if a command was in progress but never wrote a response
-	if _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(RESPONSE_PATH):
+	if _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(RESPONSE_PATH) \
+			and Time.get_unix_time_from_system() >= _awaiting_script_until:
 		push_warning("[MCP] Recovered from crashed command — writing error response")
 		_pending_command = false
 		_state = State.IDLE
@@ -74,6 +101,8 @@ func _process(_delta: float) -> void:
 				_handle_request()
 		State.MOVING_TO:
 			_process_move_to(_delta)
+		State.WATCHING_SIGNALS:
+			_process_watch_signals()
 
 
 # ── Request handling ──────────────────────────────────────────────────────────
@@ -95,8 +124,22 @@ func _handle_request() -> void:
 	_state = State.IDLE
 	_pending_command = true
 
+	# Echoed back with the response so the editor can tell its own reply from
+	# a late one belonging to a command that already timed out.
+	_request_id = str(parsed.get("request_id", ""))
+	_request_editor_pid = int(parsed.get("editor_pid", 0)) if (parsed.get("editor_pid") is int or parsed.get("editor_pid") is float) else 0
+
 	var command: String = parsed.get("command", "")
-	var params: Dictionary = parsed.get("params", {})
+	var raw_params: Variant = parsed.get("params", {})
+	var params: Dictionary = raw_params if raw_params is Dictionary else {}
+
+	# The editor stops waiting at _mcp_expires_unix. A request read after
+	# that (the game was stalled) must not run: nobody gets its result, and
+	# input-injecting commands would act on their own.
+	var expires: Variant = params.get("_mcp_expires_unix")
+	if (expires is float or expires is int) and Time.get_unix_time_from_system() > float(expires):
+		_write_response({"error": "Request expired before the game could handle it"})
+		return
 
 	match command:
 		"get_scene_tree":
@@ -135,6 +178,14 @@ func _handle_request() -> void:
 			_cmd_navigate_to(params)
 		"move_to":
 			_cmd_move_to(params)
+		"watch_signals":
+			_cmd_watch_signals(params)
+		"assert_node_state":
+			_cmd_assert_node_state(params)
+		"get_performance_monitors":
+			_cmd_get_performance_monitors(params)
+		"set_game_speed":
+			_cmd_set_game_speed(params)
 		_:
 			_write_response({"error": "Unknown command: %s" % command})
 
@@ -428,6 +479,132 @@ func _finish_monitor() -> void:
 	_monitor_timeline.clear()
 
 
+# ── watch_signals ────────────────────────────────────────────────────────────
+
+func _cmd_watch_signals(params: Dictionary) -> void:
+	_pending_command = false  # Async command — don't trigger crash recovery
+
+	if not params.has("node_paths") or not params["node_paths"] is Array:
+		_write_response({"error": "node_paths array is required"})
+		return
+
+	var node_paths: Array = params["node_paths"]
+	if node_paths.is_empty():
+		_write_response({"error": "node_paths array is empty"})
+		return
+
+	_watch_signal_filter = params.get("signal_filter", []) if params.has("signal_filter") and params["signal_filter"] is Array else []
+	_watch_duration_ms = clampi(params.get("duration_ms", 5000), 500, 30000)
+	_watch_log.clear()
+	_watch_connections.clear()
+	_watch_nodes = node_paths
+
+	# Connect to signals on each node
+	var connected_count: int = 0
+	for node_path_str: String in node_paths:
+		var node := get_node_or_null(NodePath(node_path_str))
+		if node == null:
+			_watch_log.append({"warning": "Node not found: %s" % node_path_str})
+			continue
+
+		for sig_info: Dictionary in node.get_signal_list():
+			var sig_name: String = sig_info["name"]
+			# Apply filter if specified
+			if not _watch_signal_filter.is_empty():
+				var match_found := false
+				for filter_str: String in _watch_signal_filter:
+					if sig_name.contains(filter_str):
+						match_found = true
+						break
+				if not match_found:
+					continue
+
+			# Create a callable matched to the signal's argument count
+			var arg_count: int = sig_info["args"].size()
+			var cb := _make_signal_callback(node_path_str, sig_name, arg_count)
+			if cb.is_valid() and not node.is_connected(sig_name, cb):
+				node.connect(sig_name, cb)
+				_watch_connections.append({"node": node, "signal": sig_name, "callable": cb})
+				connected_count += 1
+
+	if connected_count == 0 and _watch_log.is_empty():
+		_write_response({"error": "No signals connected. Check node_paths and signal_filter."})
+		return
+
+	_watch_start_msec = Time.get_ticks_msec()
+	_state = State.WATCHING_SIGNALS
+
+
+func _on_signal_fired(node_path_str: String, sig_name: String, args: Array) -> void:
+	var elapsed: int = Time.get_ticks_msec() - _watch_start_msec
+	var entry: Dictionary = {
+		"time_ms": elapsed,
+		"node": node_path_str,
+		"signal": sig_name,
+	}
+	if not args.is_empty():
+		var serialized: Array = []
+		for a: Variant in args:
+			serialized.append(_serialize_value(a))
+		entry["args"] = serialized
+	_watch_log.append(entry)
+
+
+func _make_signal_callback(node_path_str: String, sig_name: String, arg_count: int) -> Callable:
+	var np := node_path_str
+	var sn := sig_name
+	match arg_count:
+		0:
+			return func() -> void: _on_signal_fired(np, sn, [])
+		1:
+			return func(a: Variant) -> void: _on_signal_fired(np, sn, [a])
+		2:
+			return func(a: Variant, b: Variant) -> void: _on_signal_fired(np, sn, [a, b])
+		3:
+			return func(a: Variant, b: Variant, c: Variant) -> void: _on_signal_fired(np, sn, [a, b, c])
+		4:
+			return func(a: Variant, b: Variant, c: Variant, d: Variant) -> void: _on_signal_fired(np, sn, [a, b, c, d])
+		_:
+			# For 5+ args, drop extra args and log without them
+			var cb := func() -> void: _on_signal_fired(np, sn, [])
+			return cb.unbind(arg_count)
+
+
+func _process_watch_signals() -> void:
+	# Check for abort (new request)
+	if FileAccess.file_exists(REQUEST_PATH):
+		_finish_watch_signals()
+		_state = State.IDLE
+		_handle_request()
+		return
+
+	var elapsed: int = Time.get_ticks_msec() - _watch_start_msec
+	if elapsed >= _watch_duration_ms:
+		_finish_watch_signals()
+
+
+func _finish_watch_signals() -> void:
+	# Disconnect all watchers
+	for conn: Dictionary in _watch_connections:
+		var node: Node = conn["node"] as Node
+		if is_instance_valid(node):
+			var sig_name: String = conn["signal"]
+			var cb: Callable = conn["callable"]
+			if node.is_connected(sig_name, cb):
+				node.disconnect(sig_name, cb)
+	_watch_connections.clear()
+
+	_state = State.IDLE
+	_write_response({
+		"node_paths": _watch_nodes,
+		"signal_filter": _watch_signal_filter,
+		"duration_ms": _watch_duration_ms,
+		"events": _watch_log,
+		"event_count": _watch_log.size(),
+	})
+	_watch_log.clear()
+
+
 # ── set_node_property ─────────────────────────────────────────────────────────
 
 func _cmd_set_node_property(params: Dictionary) -> void:
@@ -533,24 +710,7 @@ func _cmd_execute_script(params: Dictionary) -> void:
 		_write_response({"error": "code is required"})
 		return
 
-	var wrapped := """extends Node
-
-var _mcp_output: Array = []
-var _mcp_error: String = ""
-
-func _mcp_print(value: Variant) -> void:
-	_mcp_output.append(str(value))
-
-func _safe_get(node: Node, prop: String, default: Variant = null) -> Variant:
-	if node == null:
-		return default
-	return node.get(prop) if prop in node else default
-
-func run() -> Variant:
-"""
-	for line in code.split("\n"):
-		wrapped += "\t" + line + "\n"
-	wrapped += "\treturn _mcp_output\n"
+	var wrapped := build_execute_script_source(code)
 
 	var script := GDScript.new()
 	script.source_code = wrapped
@@ -563,10 +723,27 @@ func run() -> Variant:
 	temp_node.set_script(script)
 	get_tree().current_scene.add_child(temp_node)
 
+	# Code that uses `await` makes run() a coroutine. Calling it without await
+	# returned a function state at its first await, the node was freed while
+	# the coroutine still ran, and the command broke. Awaiting the call waits
+	# for the coroutine to finish; for code without await it returns at once.
 	var output: Variant = null
+	var request_id := _request_id
+	var expires: Variant = params.get("_mcp_expires_unix")
+	_awaiting_script_until = float(expires) if (expires is float or expires is int) else Time.get_unix_time_from_system() + 10.0
 	if temp_node.has_method("run"):
-		output = temp_node.run()
+		output = await temp_node.run()
+	_awaiting_script_until = 0.0
 
+	# Another request arrived while the code awaited (the editor gave up on
+	# this one): answering now would hand this result to that request.
+	if _request_id != request_id:
+		if is_instance_valid(temp_node):
+			temp_node.queue_free()
+		return
+	if not is_instance_valid(temp_node):
+		_write_response({"error": "The script's node was freed before the script finished (did the code free it or change the scene?)"})
+		return
 	var mcp_output: Array = temp_node.get("_mcp_output") if temp_node.get("_mcp_output") is Array else []
 	temp_node.queue_free()
 
@@ -574,6 +751,78 @@ func run() -> Variant:
 		"output": mcp_output,
 		"return_value": str(output) if output != null else null,
 	})
+
+
+## Builds the GDScript that execute_game_script compiles: top-level `func`
+## blocks of the caller's code go to class level, everything else into run().
+## Static so the regression suite can check the generated source: the wrapper
+## must not declare a member it never uses, which raised
+## UNUSED_PRIVATE_CLASS_VARIABLE in the debugger on every call (issue #43).
+static func build_execute_script_source(code: String) -> String:
+	# Normalize indentation: convert leading spaces to tabs
+	var raw_lines := code.split("\n")
+	var indent_size := 0
+	for raw_line in raw_lines:
+		var spaces := 0
+		while spaces < raw_line.length() and raw_line[spaces] == " ":
+			spaces += 1
+		if spaces > 0 and (indent_size == 0 or spaces < indent_size):
+			indent_size = spaces
+	if indent_size > 0:
+		var space_unit := " ".repeat(indent_size)
+		for idx in raw_lines.size():
+			var rl: String = raw_lines[idx]
+			var tabs := ""
+			while rl.begins_with(space_unit):
+				tabs += "\t"
+				rl = rl.substr(indent_size)
+			raw_lines[idx] = tabs + rl
+
+	# Separate top-level func definitions (place at class level, not inside run())
+	var class_funcs: PackedStringArray = []
+	var body_lines: PackedStringArray = []
+	var i := 0
+	while i < raw_lines.size():
+		var line: String = raw_lines[i]
+		if not line.begins_with("\t") and not line.begins_with(" ") and line.begins_with("func "):
+			class_funcs.append(line)
+			i += 1
+			while i < raw_lines.size():
+				var next_line: String = raw_lines[i]
+				if next_line.is_empty() or next_line.begins_with("\t"):
+					class_funcs.append(next_line)
+					i += 1
+				else:
+					break
+		else:
+			body_lines.append(line)
+			i += 1
+
+	var wrapped := """extends Node
+
+var _mcp_output: Array = []
+
+func _mcp_print(value: Variant) -> void:
+	_mcp_output.append(str(value))
+
+func _safe_get(node: Node, prop: String, default: Variant = null) -> Variant:
+	if node == null:
+		return default
+	return node.get(prop) if prop in node else default
+
+"""
+	# Add user's top-level functions at class level
+	for func_line in class_funcs:
+		wrapped += func_line + "\n"
+	if class_funcs.size() > 0:
+		wrapped += "\n"
+
+	wrapped += "func run() -> Variant:\n"
+	for line in body_lines:
+		wrapped += "\t" + line + "\n"
+	wrapped += "\treturn _mcp_output\n"
+	return wrapped
+
 
 
 # ── find_nodes_by_script ──────────────────────────────────────────────────────
@@ -814,10 +1063,27 @@ func _cmd_click_button_by_text(params: Dictionary) -> void:
 
 	var rect := btn.get_global_rect()
 	var center := rect.get_center()
+	var btn_text_value := btn.text
+
+	# Capture button path before clicking — the click may trigger a scene
+	# transition that removes the node from the tree.
+	var btn_path := str(btn.get_path()) if btn.is_inside_tree() else ""
 
 	# Emit the pressed signal directly — more reliable than Input.parse_input_event
 	# which doesn't always reach GUI Controls.
 	btn.emit_signal("pressed")
+
+	# After the click, the node may have been freed due to scene transition.
+	# Re-check before accessing any node properties.
+	if not is_instance_valid(btn) or not btn.is_inside_tree():
+		_write_response({
+			"clicked": true,
+			"button_text": btn_text_value,
+			"button_path": btn_path,
+			"position": {"x": center.x, "y": center.y},
+			"note": "Button was removed from scene tree after click (likely a scene transition)",
+		})
+		return
 
 	_write_response({
 		"clicked": true,
@@ -847,6 +1113,7 @@ func _find_button_by_text(node: Node, text: String, partial: bool) -> Button:
 # ── wait_for_node ────────────────────────────────────────────────────────────
 
 func _cmd_wait_for_node(params: Dictionary) -> void:
+	_pending_command = false  # Async command — don't trigger crash recovery
 	var node_path: String = params.get("node_path", "")
 	if node_path.is_empty():
 		_write_response({"error": "'node_path' is required"})
@@ -1155,9 +1422,17 @@ func _cmd_move_to(params: Dictionary) -> void:
 	# Read params
 	_moveto_arrival_radius = float(params.get("arrival_radius", 1.5))
 	_moveto_timeout = float(params.get("timeout", 15.0))
+	# Finish (and release the movement keys) before the editor stops
+	# waiting; it may have spent part of its budget queued behind another
+	# game command.
+	var expires: Variant = params.get("_mcp_expires_unix")
+	if expires is float or expires is int:
+		var left := float(expires) - Time.get_unix_time_from_system()
+		_moveto_timeout = minf(_moveto_timeout, maxf(left - 1.5, 0.5))
 	_moveto_run = bool(params.get("run", false))
 	_moveto_look_at = bool(params.get("look_at_target", true))
 	_moveto_elapsed = 0.0
+	_moveto_started_ms = Time.get_ticks_msec()
 	_moveto_keys_held.clear()
 
 	# Check if already at target
@@ -1191,7 +1466,7 @@ func _process_move_to(delta: float) -> void:
 		_handle_request()
 		return
 
-	_moveto_elapsed += delta
+	_moveto_elapsed = (Time.get_ticks_msec() - _moveto_started_ms) / 1000.0
 
 	# Timeout check
 	if _moveto_elapsed >= _moveto_timeout:
@@ -1252,8 +1527,18 @@ func _finish_move_to(success: bool, message: String) -> void:
 	})
 
 
+## Device id that real keyboard / mouse events carry on the running engine
+## (see mcp_input_service.gd): 16 / 32 on Godot 4.7+, 0 before. Looked up by
+## name so this autoload still parses on 4.5/4.6.
+static func _input_device_id(constant_name: String) -> int:
+	if ClassDB.class_has_integer_constant("InputEvent", constant_name):
+		return ClassDB.class_get_integer_constant("InputEvent", constant_name)
+	return 0
+
+
 func _inject_key(keycode: int, pressed: bool) -> void:
 	var event := InputEventKey.new()
+	event.device = _input_device_id("DEVICE_ID_KEYBOARD")
 	event.keycode = keycode
 	event.pressed = pressed
 	Input.parse_input_event(event)
@@ -1266,6 +1551,7 @@ func _inject_key(keycode: int, pressed: bool) -> void:
 func _release_all_keys() -> void:
 	for keycode: int in _moveto_keys_held.duplicate():
 		var event := InputEventKey.new()
+		event.device = _input_device_id("DEVICE_ID_KEYBOARD")
 		event.keycode = keycode
 		event.pressed = false
 		Input.parse_input_event(event)
@@ -1296,6 +1582,7 @@ func _cmd_stop_recording(_params: Dictionary) -> void:
 
 
 func _cmd_replay_recording(params: Dictionary) -> void:
+	_pending_command = false  # Async command — don't trigger crash recovery
 	var events: Array = params.get("events", [])
 	if events.is_empty():
 		_write_response({"error": "No events to replay"})
@@ -1367,6 +1654,7 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 	match type:
 		"key":
 			var event := InputEventKey.new()
+			event.device = _input_device_id("DEVICE_ID_KEYBOARD")
 			var keycode_str: String = data.get("keycode", "")
 			if not keycode_str.is_empty():
 				event.keycode = OS.find_keycode_from_string(keycode_str)
@@ -1377,6 +1665,7 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 			return event
 		"mouse_button":
 			var event := InputEventMouseButton.new()
+			event.device = _input_device_id("DEVICE_ID_MOUSE")
 			event.button_index = data.get("button", MOUSE_BUTTON_LEFT)
 			event.pressed = data.get("pressed", true)
 			event.double_click = data.get("double_click", false)
@@ -1386,6 +1675,7 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 			return event
 		"mouse_motion":
 			var event := InputEventMouseMotion.new()
+			event.device = _input_device_id("DEVICE_ID_MOUSE")
 			var pos: Dictionary = data.get("position", {})
 			event.position = Vector2(pos.get("x", 0.0), pos.get("y", 0.0))
 			event.global_position = event.position
@@ -1405,11 +1695,174 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 
 func _write_response(data: Dictionary) -> void:
 	_pending_command = false
+	if not _request_id.is_empty() or _request_editor_pid != 0:
+		data = data.duplicate()
+		if not _request_id.is_empty():
+			data["request_id"] = _request_id
+		# Lets cleanup in an editor tell its own pending reply from another's.
+		if _request_editor_pid != 0:
+			data["editor_pid"] = _request_editor_pid
 	var json := JSON.stringify(data)
-	var file := FileAccess.open(RESPONSE_PATH, FileAccess.WRITE)
+	# Publish atomically (temp file + rename) so the editor, which polls for
+	# this file, never reads it half-written.
+	var tmp := "%s.tmp_%d" % [RESPONSE_PATH, Time.get_ticks_usec()]
+	var file := FileAccess.open(tmp, FileAccess.WRITE)
 	if file:
 		file.store_string(json)
 		file.close()
+		# Publish under the channel lock the editor's cleanup uses (see
+		# base_command.gd), so a cleanup that has verified ownership cannot
+		# then delete this new response. Bounded wait; publish anyway after
+		# it, since an unanswered editor is worse than a rare race.
+		var lock_dir := ProjectSettings.globalize_path(RESPONSE_PATH + ".lock")
+		var locked := false
+		for _i in 50:
+			if DirAccess.make_dir_absolute(lock_dir) == OK:
+				locked = true
+				break
+			OS.delay_msec(2)
+		if FileAccess.file_exists(RESPONSE_PATH):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(RESPONSE_PATH))
+		if DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(RESPONSE_PATH)) != OK:
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+		if locked:
+			DirAccess.remove_absolute(lock_dir)
+
+
+# ── assert_node_state ─────────────────────────────────────────────────────────
+
+func _cmd_assert_node_state(params: Dictionary) -> void:
+	var node_path: String = params.get("node_path", "")
+	if node_path.is_empty():
+		_write_response({"error": "node_path is required"})
+		return
+
+	var property: String = params.get("property", "")
+	if property.is_empty():
+		_write_response({"error": "property is required"})
+		return
+
+	var node := get_node_or_null(NodePath(node_path))
+	if node == null:
+		_write_response({"error": "Node not found: %s" % node_path})
+		return
+
+	var actual: Variant
+	if ":" in property:
+		actual = node.get_indexed(NodePath(property))
+	else:
+		actual = node.get(property)
+	var expected: Variant = params.get("expected", null)
+	var operator: String = params.get("operator", "eq")
+	var passed: bool = false
+
+	match operator:
+		"eq":
+			passed = (str(actual) == str(expected)) or (actual == expected)
+		"neq":
+			passed = (actual != expected) and (str(actual) != str(expected))
+		"gt":
+			passed = float(actual) > float(expected)
+		"lt":
+			passed = float(actual) < float(expected)
+		"gte":
+			passed = float(actual) >= float(expected)
+		"lte":
+			passed = float(actual) <= float(expected)
+		"contains":
+			passed = str(actual).contains(str(expected))
+		"type_is":
+			passed = typeof(actual) == int(expected) or type_string(typeof(actual)) == str(expected)
+		_:
+			_write_response({"error": "Unknown operator: %s" % operator})
+			return
+
+	_write_response({
+		"result": {
+			"assertion": "node_state",
+			"node_path": node_path,
+			"property": property,
+			"operator": operator,
+			"expected": _serialize_value(expected),
+			"actual": _serialize_value(actual),
+			"passed": passed,
+		}
+	})
+
+
+# ── get_performance_monitors ──────────────────────────────────────────────────
+
+func _cmd_get_performance_monitors(_params: Dictionary) -> void:
+	var monitors := {}
+	monitors["fps"] = Performance.get_monitor(Performance.TIME_FPS)
+	monitors["frame_time_msec"] = Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+	monitors["physics_frame_time_msec"] = Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
+	monitors["navigation_process_msec"] = Performance.get_monitor(Performance.TIME_NAVIGATION_PROCESS) * 1000.0
+
+	monitors["memory_static"] = Performance.get_monitor(Performance.MEMORY_STATIC)
+	monitors["memory_static_max"] = Performance.get_monitor(Performance.MEMORY_STATIC_MAX)
+
+	monitors["object_count"] = Performance.get_monitor(Performance.OBJECT_COUNT)
+	monitors["object_resource_count"] = Performance.get_monitor(Performance.OBJECT_RESOURCE_COUNT)
+	monitors["object_node_count"] = Performance.get_monitor(Performance.OBJECT_NODE_COUNT)
+	monitors["object_orphan_node_count"] = Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+
+	monitors["render_total_objects_in_frame"] = Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)
+	monitors["render_total_primitives_in_frame"] = Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)
+	monitors["render_total_draw_calls_in_frame"] = Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+	monitors["render_video_mem_used"] = Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED)
+
+	monitors["physics_2d_active_objects"] = Performance.get_monitor(Performance.PHYSICS_2D_ACTIVE_OBJECTS)
+	monitors["physics_2d_collision_pairs"] = Performance.get_monitor(Performance.PHYSICS_2D_COLLISION_PAIRS)
+	monitors["physics_2d_island_count"] = Performance.get_monitor(Performance.PHYSICS_2D_ISLAND_COUNT)
+
+	monitors["physics_3d_active_objects"] = Performance.get_monitor(Performance.PHYSICS_3D_ACTIVE_OBJECTS)
+	monitors["physics_3d_collision_pairs"] = Performance.get_monitor(Performance.PHYSICS_3D_COLLISION_PAIRS)
+	monitors["physics_3d_island_count"] = Performance.get_monitor(Performance.PHYSICS_3D_ISLAND_COUNT)
+
+	monitors["navigation_active_maps"] = Performance.get_monitor(Performance.NAVIGATION_ACTIVE_MAPS)
+	monitors["navigation_region_count"] = Performance.get_monitor(Performance.NAVIGATION_REGION_COUNT)
+	monitors["navigation_agent_count"] = Performance.get_monitor(Performance.NAVIGATION_AGENT_COUNT)
+
+	_write_response({"result": {"monitors": monitors, "process": "game"}})
+
+
+# ── set_game_speed ────────────────────────────────────────────────────────────
+
+## Bounds for Engine.time_scale. Below ~0.05 the game looks frozen and a test
+## waiting on it just times out; far above 20 the physics step cap
+## (max_physics_steps_per_frame) can no longer keep up, so physics silently
+## runs slower than the requested scale.
+const GAME_SPEED_MIN := 0.05
+const GAME_SPEED_MAX := 20.0
+
+
+## Reads or sets Engine.time_scale. Only time_scale is touched: changing
+## physics_ticks_per_second would change the simulation itself (step size,
+## collision tunnelling, jump heights) rather than just its speed.
+func _cmd_set_game_speed(params: Dictionary) -> void:
+	var previous := Engine.time_scale
+	var response := {}
+	var raw: Variant = params.get("scale", null)
+	if raw != null:
+		if not (raw is float or raw is int):
+			_write_response({"error": "scale must be a number, got %s" % type_string(typeof(raw))})
+			return
+		var requested := float(raw)
+		if is_nan(requested) or is_inf(requested):
+			_write_response({"error": "scale must be a finite number"})
+			return
+		var applied := clampf(requested, GAME_SPEED_MIN, GAME_SPEED_MAX)
+		Engine.time_scale = applied
+		response["requested_scale"] = requested
+		response["clamped"] = applied != requested
+	response["time_scale"] = Engine.time_scale
+	response["previous_time_scale"] = previous
+	response["changed"] = raw != null
+	response["physics_ticks_per_second"] = Engine.physics_ticks_per_second
+	response["max_physics_steps_per_frame"] = Engine.max_physics_steps_per_frame
+	response["allowed_range"] = [GAME_SPEED_MIN, GAME_SPEED_MAX]
+	_write_response(response)
 
 
 func _serialize_value(value: Variant) -> Variant:

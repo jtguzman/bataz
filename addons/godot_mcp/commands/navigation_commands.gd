@@ -37,6 +37,9 @@ func _setup_navigation_region(params: Dictionary) -> Dictionary:
 	var node := find_node_by_path(node_path)
 	if node == null:
 		return error_not_found("Node at '%s'" % node_path)
+	var root := get_edited_root()
+	if root == null:
+		return error_no_scene()
 
 	var force_mode: String = optional_string(params, "mode", "auto")
 	var is_3d: bool
@@ -50,19 +53,18 @@ func _setup_navigation_region(params: Dictionary) -> Dictionary:
 		region.name = optional_string(params, "name", "NavigationRegion3D")
 
 		var nav_mesh := NavigationMesh.new()
-		nav_mesh.agent_radius = float(params.get("agent_radius", 0.5))
-		nav_mesh.agent_height = float(params.get("agent_height", 1.5))
-		nav_mesh.agent_max_climb = float(params.get("agent_max_climb", 0.25))
-		nav_mesh.agent_max_slope = float(params.get("agent_max_slope", 45.0))
-		nav_mesh.cell_size = float(params.get("cell_size", 0.25))
-		nav_mesh.cell_height = float(params.get("cell_height", 0.25))
+		nav_mesh.agent_radius = optional_float(params, "agent_radius", 0.5)
+		nav_mesh.agent_height = optional_float(params, "agent_height", 1.5)
+		nav_mesh.agent_max_climb = optional_float(params, "agent_max_climb", 0.25)
+		nav_mesh.agent_max_slope = optional_float(params, "agent_max_slope", 45.0)
+		nav_mesh.cell_size = optional_float(params, "cell_size", 0.25)
+		nav_mesh.cell_height = optional_float(params, "cell_height", 0.25)
 		region.navigation_mesh = nav_mesh
 
 		if params.has("navigation_layers"):
-			region.navigation_layers = int(params["navigation_layers"])
+			region.navigation_layers = optional_int(params, "navigation_layers")
 
-		node.add_child(region, true)
-		region.owner = get_edited_root()
+		add_child_with_undo(node, region, root, "MCP: Add NavigationRegion3D")
 
 		return success({
 			"node_path": str(region.get_path()),
@@ -87,18 +89,17 @@ func _setup_navigation_region(params: Dictionary) -> Dictionary:
 				"groups_explicit": nav_poly.source_geometry_mode = NavigationPolygon.SOURCE_GEOMETRY_GROUPS_EXPLICIT
 
 		if params.has("cell_size"):
-			nav_poly.cell_size = float(params["cell_size"])
+			nav_poly.cell_size = optional_float(params, "cell_size")
 
 		if params.has("agent_radius"):
-			nav_poly.agent_radius = float(params["agent_radius"])
+			nav_poly.agent_radius = optional_float(params, "agent_radius")
 
 		region.navigation_polygon = nav_poly
 
 		if params.has("navigation_layers"):
-			region.navigation_layers = int(params["navigation_layers"])
+			region.navigation_layers = optional_int(params, "navigation_layers")
 
-		node.add_child(region, true)
-		region.owner = get_edited_root()
+		add_child_with_undo(node, region, root, "MCP: Add NavigationRegion2D")
 
 		return success({
 			"node_path": str(region.get_path()),
@@ -117,12 +118,16 @@ func _bake_navigation_mesh(params: Dictionary) -> Dictionary:
 	var node := find_node_by_path(node_path)
 	if node == null:
 		return error_not_found("Node at '%s'" % node_path)
+	var root := get_edited_root()
+	if root == null:
+		return error_no_scene()
 
 	if node is NavigationRegion3D:
 		var region: NavigationRegion3D = node as NavigationRegion3D
 		if region.navigation_mesh == null:
 			return error_invalid_params("NavigationRegion3D has no NavigationMesh resource")
 		region.bake_navigation_mesh()
+		mark_current_scene_unsaved()
 		return success({
 			"node_path": node_path,
 			"type": "NavigationRegion3D",
@@ -131,12 +136,10 @@ func _bake_navigation_mesh(params: Dictionary) -> Dictionary:
 
 	elif node is NavigationRegion2D:
 		var region: NavigationRegion2D = node as NavigationRegion2D
-		if region.navigation_polygon == null:
-			var nav_poly := NavigationPolygon.new()
-			region.navigation_polygon = nav_poly
-
 		# Set outline vertices from params
 		if params.has("outline"):
+			if not params["outline"] is Array:
+				return error_invalid_params("'outline' must be an array of points")
 			var outline_data: Array = params["outline"]
 			var outline := PackedVector2Array()
 			for point in outline_data:
@@ -146,11 +149,20 @@ func _bake_navigation_mesh(params: Dictionary) -> Dictionary:
 					outline.append(Vector2(float(point.get("x", 0)), float(point.get("y", 0))))
 
 			if outline.size() >= 3:
-				# Clear existing outlines
-				while region.navigation_polygon.get_outline_count() > 0:
-					region.navigation_polygon.remove_outline(0)
-				region.navigation_polygon.add_outline(outline)
-				region.navigation_polygon.make_polygons_from_outlines()
+				# Build the polygons on a resource that no region uses yet, then
+				# assign it. Calling make_polygons_from_outlines() on the polygon
+				# a NavigationRegion2D in the tree already holds freezes the
+				# editor (reproduced on Godot 4.7.2 and 4.8 beta 5).
+				var built: NavigationPolygon
+				if region.navigation_polygon != null:
+					built = region.navigation_polygon.duplicate() as NavigationPolygon
+				else:
+					built = NavigationPolygon.new()
+				built.clear_outlines()
+				built.clear_polygons()
+				built.add_outline(outline)
+				built.make_polygons_from_outlines()
+				set_property_with_undo(region, "navigation_polygon", built, "MCP: Bake navigation polygon from outline")
 				return success({
 					"node_path": node_path,
 					"type": "NavigationRegion2D",
@@ -160,8 +172,11 @@ func _bake_navigation_mesh(params: Dictionary) -> Dictionary:
 			else:
 				return error_invalid_params("Outline must have at least 3 vertices")
 		else:
+			if region.navigation_polygon == null:
+				region.navigation_polygon = NavigationPolygon.new()
 			# Try baking from source geometry
 			region.bake_navigation_polygon()
+			mark_current_scene_unsaved()
 			return success({
 				"node_path": node_path,
 				"type": "NavigationRegion2D",
@@ -180,6 +195,9 @@ func _setup_navigation_agent(params: Dictionary) -> Dictionary:
 	var node := find_node_by_path(node_path)
 	if node == null:
 		return error_not_found("Node at '%s'" % node_path)
+	var root := get_edited_root()
+	if root == null:
+		return error_no_scene()
 
 	var force_mode: String = optional_string(params, "mode", "auto")
 	var is_3d: bool
@@ -195,24 +213,23 @@ func _setup_navigation_agent(params: Dictionary) -> Dictionary:
 		agent.name = agent_name
 
 		if params.has("path_desired_distance"):
-			agent.path_desired_distance = float(params["path_desired_distance"])
+			agent.path_desired_distance = optional_float(params, "path_desired_distance")
 		if params.has("target_desired_distance"):
-			agent.target_desired_distance = float(params["target_desired_distance"])
+			agent.target_desired_distance = optional_float(params, "target_desired_distance")
 		if params.has("radius"):
-			agent.radius = float(params["radius"])
+			agent.radius = optional_float(params, "radius")
 		if params.has("neighbor_distance"):
-			agent.neighbor_distance = float(params["neighbor_distance"])
+			agent.neighbor_distance = optional_float(params, "neighbor_distance")
 		if params.has("max_neighbors"):
-			agent.max_neighbors = int(params["max_neighbors"])
+			agent.max_neighbors = optional_int(params, "max_neighbors")
 		if params.has("max_speed"):
-			agent.max_speed = float(params["max_speed"])
+			agent.max_speed = optional_float(params, "max_speed")
 		if params.has("avoidance_enabled"):
-			agent.avoidance_enabled = bool(params["avoidance_enabled"])
+			agent.avoidance_enabled = optional_bool(params, "avoidance_enabled")
 		if params.has("navigation_layers"):
-			agent.navigation_layers = int(params["navigation_layers"])
+			agent.navigation_layers = optional_int(params, "navigation_layers")
 
-		node.add_child(agent, true)
-		agent.owner = get_edited_root()
+		add_child_with_undo(node, agent, root, "MCP: Add NavigationAgent3D")
 
 		return success({
 			"node_path": str(agent.get_path()),
@@ -228,24 +245,23 @@ func _setup_navigation_agent(params: Dictionary) -> Dictionary:
 		agent.name = agent_name
 
 		if params.has("path_desired_distance"):
-			agent.path_desired_distance = float(params["path_desired_distance"])
+			agent.path_desired_distance = optional_float(params, "path_desired_distance")
 		if params.has("target_desired_distance"):
-			agent.target_desired_distance = float(params["target_desired_distance"])
+			agent.target_desired_distance = optional_float(params, "target_desired_distance")
 		if params.has("radius"):
-			agent.radius = float(params["radius"])
+			agent.radius = optional_float(params, "radius")
 		if params.has("neighbor_distance"):
-			agent.neighbor_distance = float(params["neighbor_distance"])
+			agent.neighbor_distance = optional_float(params, "neighbor_distance")
 		if params.has("max_neighbors"):
-			agent.max_neighbors = int(params["max_neighbors"])
+			agent.max_neighbors = optional_int(params, "max_neighbors")
 		if params.has("max_speed"):
-			agent.max_speed = float(params["max_speed"])
+			agent.max_speed = optional_float(params, "max_speed")
 		if params.has("avoidance_enabled"):
-			agent.avoidance_enabled = bool(params["avoidance_enabled"])
+			agent.avoidance_enabled = optional_bool(params, "avoidance_enabled")
 		if params.has("navigation_layers"):
-			agent.navigation_layers = int(params["navigation_layers"])
+			agent.navigation_layers = optional_int(params, "navigation_layers")
 
-		node.add_child(agent, true)
-		agent.owner = get_edited_root()
+		add_child_with_undo(node, agent, root, "MCP: Add NavigationAgent2D")
 
 		return success({
 			"node_path": str(agent.get_path()),
@@ -270,15 +286,15 @@ func _set_navigation_layers(params: Dictionary) -> Dictionary:
 
 	# Support setting by bitmask value
 	if params.has("layers"):
-		var layers_val: int = int(params["layers"])
+		var layers_val: int = optional_int(params, "layers")
 		if node is NavigationRegion2D:
-			(node as NavigationRegion2D).navigation_layers = layers_val
+			set_property_with_undo(node, "navigation_layers", layers_val, "MCP: Set navigation layers")
 		elif node is NavigationRegion3D:
-			(node as NavigationRegion3D).navigation_layers = layers_val
+			set_property_with_undo(node, "navigation_layers", layers_val, "MCP: Set navigation layers")
 		elif node is NavigationAgent2D:
-			(node as NavigationAgent2D).navigation_layers = layers_val
+			set_property_with_undo(node, "navigation_layers", layers_val, "MCP: Set navigation layers")
 		elif node is NavigationAgent3D:
-			(node as NavigationAgent3D).navigation_layers = layers_val
+			set_property_with_undo(node, "navigation_layers", layers_val, "MCP: Set navigation layers")
 		else:
 			return error_invalid_params("Node '%s' is not a navigation region or agent" % node_path)
 
@@ -300,13 +316,13 @@ func _set_navigation_layers(params: Dictionary) -> Dictionary:
 				current_layers |= (1 << (layer_num - 1))
 
 		if node is NavigationRegion2D:
-			(node as NavigationRegion2D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		elif node is NavigationRegion3D:
-			(node as NavigationRegion3D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		elif node is NavigationAgent2D:
-			(node as NavigationAgent2D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		elif node is NavigationAgent3D:
-			(node as NavigationAgent3D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		else:
 			return error_invalid_params("Node '%s' is not a navigation region or agent" % node_path)
 
@@ -332,13 +348,13 @@ func _set_navigation_layers(params: Dictionary) -> Dictionary:
 					current_layers |= (1 << (i - 1))
 
 		if node is NavigationRegion2D:
-			(node as NavigationRegion2D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		elif node is NavigationRegion3D:
-			(node as NavigationRegion3D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		elif node is NavigationAgent2D:
-			(node as NavigationAgent2D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		elif node is NavigationAgent3D:
-			(node as NavigationAgent3D).navigation_layers = current_layers
+			set_property_with_undo(node, "navigation_layers", current_layers, "MCP: Set navigation layers")
 		else:
 			return error_invalid_params("Node '%s' is not a navigation region or agent" % node_path)
 
