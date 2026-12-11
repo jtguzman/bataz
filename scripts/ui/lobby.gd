@@ -507,15 +507,8 @@ func _on_game_start(slot: int) -> void:
 	await _stop_music()
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
 	if _test_action:
-		_run_cli_test_action()
+		NetworkManager.run_test_action()
 
-func _run_cli_test_action() -> void:
-	# Envía una acción de prueba para verificar el pipe online de punta a punta
-	await get_tree().create_timer(3.0).timeout
-	if not NetworkManager.is_online:
-		return
-	NetworkManager.send_game_action({"action": "TEST_PING", "n": 1})
-	print("[BATAZ_ONLINE] test_action_sent")
 
 func _on_join_failed(reason: String) -> void:
 	_status_label.text = "Failed: %s" % reason

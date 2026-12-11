@@ -83,6 +83,16 @@ func confirm_placement() -> void:
 func send_game_action(payload: Dictionary) -> void:
 	_client.send_game_action(payload)
 
+## Test action automático: envía un TEST_PING tras cambiar de escena.
+## Vive en el autoload (persiste entre escenas) — el Lobby se libera en
+## change_scene y su get_tree() sería null al expirar cualquier timer propio.
+func run_test_action() -> void:
+	await get_tree().create_timer(3.0).timeout
+	if not is_online:
+		return
+	send_game_action({"action": "TEST_PING", "n": 1})
+	print("[BATAZ_ONLINE] test_action_sent")
+
 func play_card(card_index: int) -> void:
 	var type: CardType.Type = CardSystem.play_card(my_player_slot, card_index)
 	var payload: Dictionary = {
