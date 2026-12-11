@@ -511,6 +511,7 @@ func _on_game_start(slot: int) -> void:
 
 
 func _on_join_failed(reason: String) -> void:
+	print("[BATAZ_ONLINE] join_failed=%s" % reason)
 	_status_label.text = "Failed: %s" % reason
 	_waiting_label.text = ""
 

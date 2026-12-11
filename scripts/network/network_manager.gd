@@ -205,6 +205,7 @@ func _on_game_started(slot: int) -> void:
 	game_start.emit(slot)
 
 func _on_opponent_disconnected() -> void:
+	print("[BATAZ_ONLINE] opponent_disconnected slot=%d" % my_player_slot)
 	event_logged.emit("Opponent disconnected")
 	opponent_disconnected.emit()
 
