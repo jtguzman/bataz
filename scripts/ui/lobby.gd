@@ -9,6 +9,9 @@ var _status_label: Label
 var _online_panel: Control
 var _waiting_label: Label
 var _join_code_display: Label
+var _autohost: bool = false
+var _autojoin_code: String = ""
+var _test_action: bool = false
 var _music: AudioStreamPlayer
 var _active: bool = true  # set false when leaving screen to stop all loops
 var _ui_card: PanelContainer  # the center card panel (fades in)
@@ -42,6 +45,7 @@ func _ready() -> void:
 	NetworkManager.game_start.connect(_on_game_start)
 	NetworkManager.join_failed.connect(_on_join_failed)
 	NetworkManager.connected.connect(_on_connected)
+	_handle_cli_autostart()
 	# Fade in the UI card after 1 second
 	_ui_card.modulate.a = 0.0
 	await get_tree().create_timer(1.0).timeout
@@ -49,6 +53,26 @@ func _ready() -> void:
 		var fade := create_tween()
 		fade.tween_property(_ui_card, "modulate:a", 1.0, 0.6)\
 			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+## Autostart online para tests automatizados (headless):
+##   godot --path . -- --bataz-autohost
+##   godot --path . -- --bataz-autojoin=CODE
+##   godot --path . -- --bataz-autohost --bataz-test-action
+func _handle_cli_autostart() -> void:
+	_autohost = false
+	_autojoin_code = ""
+	_test_action = false
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--bataz-autohost":
+			_autohost = true
+		elif arg.begins_with("--bataz-autojoin="):
+			_autojoin_code = arg.get_slice("=", 1).to_upper()
+		elif arg == "--bataz-test-action":
+			_test_action = true
+	if _autohost or _autojoin_code != "":
+		print("[BATAZ_ONLINE] cli autostart host=%s join=%s" % [str(_autohost), _autojoin_code])
+		_status_label.text = "Auto-connecting…"
+		NetworkManager.connect_online()
 
 func _exit_tree() -> void:
 	_active = false
@@ -456,6 +480,12 @@ func _build_settings_overlay() -> void:
 
 func _on_connected() -> void:
 	_status_label.text = "Connected"
+	if _autohost:
+		NetworkManager.create_room()
+		return
+	if _autojoin_code != "":
+		NetworkManager.join_room(_autojoin_code)
+		return
 	var code := _join_code_input.text.strip_edges().to_upper()
 	if code.length() == 4:
 		NetworkManager.join_room(code)
@@ -463,17 +493,29 @@ func _on_connected() -> void:
 		NetworkManager.create_room()
 
 func _on_room_created(code: String) -> void:
+	print("[BATAZ_ONLINE] room_code=%s" % code)
 	_status_label.text = "Room created!"
 	_join_code_display.text = "Your code: %s" % code
 	_join_code_display.visible = true
 	_waiting_label.text = "Waiting for opponent…"
 
-func _on_game_start(_slot: int) -> void:
+func _on_game_start(slot: int) -> void:
+	print("[BATAZ_ONLINE] game_started slot=%d" % slot)
 	_active = false
 	_status_label.text = "Starting game…"
 	_waiting_label.text = ""
 	await _stop_music()
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
+	if _test_action:
+		_run_cli_test_action()
+
+func _run_cli_test_action() -> void:
+	# Envía una acción de prueba para verificar el pipe online de punta a punta
+	await get_tree().create_timer(3.0).timeout
+	if not NetworkManager.is_online:
+		return
+	NetworkManager.send_game_action({"action": "TEST_PING", "n": 1})
+	print("[BATAZ_ONLINE] test_action_sent")
 
 func _on_join_failed(reason: String) -> void:
 	_status_label.text = "Failed: %s" % reason

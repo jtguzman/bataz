@@ -79,6 +79,10 @@ func confirm_placement() -> void:
 # ---------------------------------------------------------------------------
 # Gameplay actions (called by main.gd on the ACTIVE player's side)
 # ---------------------------------------------------------------------------
+## Envío genérico de acciones al oponente vía relay
+func send_game_action(payload: Dictionary) -> void:
+	_client.send_game_action(payload)
+
 func play_card(card_index: int) -> void:
 	var type: CardType.Type = CardSystem.play_card(my_player_slot, card_index)
 	var payload: Dictionary = {
@@ -202,6 +206,7 @@ func _on_relay_error(reason: String) -> void:
 # Incoming game actions (from opponent via relay)
 # ---------------------------------------------------------------------------
 func _on_game_action_received(payload: Dictionary) -> void:
+	print("[BATAZ_ONLINE] action_received slot=%d action=%s" % [my_player_slot, str(payload.get("action", ""))])
 	var action: String = payload.get("action", "")
 	var remote_slot: int = 3 - my_player_slot  # The other player (1 or 2)
 
