@@ -1,108 +1,19 @@
 # res://scripts/ui/hud.gd
 extends CanvasLayer
 
-# ─── DiceNode inner class ──────────────────────────────────────
-class DiceNode extends Control:
-	var _sides: int = 6
-	var _color: Color = Color(0.30, 0.60, 1.00, 0.90)
-	var _number_label: Label
+## HUD principal del juego
+##
+## Orquesta todos los componentes de UI: cartas, dados, botones, historial.
+## Este archivo será refactorizado progresivamente para usar componentes externos.
 
-	func _init() -> void:
-		custom_minimum_size = Vector2(80.0, 80.0)
-		_number_label = Label.new()
-		_number_label.set_anchors_preset(Control.PRESET_FULL_RECT)
-		_number_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_number_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		_number_label.add_theme_font_size_override("font_size", 20)
-		_number_label.add_theme_color_override("font_color", Color(1, 1, 1, 1))
-		_number_label.text = ""
-		_number_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(_number_label)
+# ═══════════════════════════════════════════════════════════════════════════
+# IMPORTS - Los componentes UI usan class_name y están disponibles globalmente
+# (DiceNode, HandPanel, InfoPanel, HistoryPanel, ActionPanel)
+# ═══════════════════════════════════════════════════════════════════════════
 
-	func _notification(what: int) -> void:
-		if what == NOTIFICATION_RESIZED:
-			pivot_offset = size / 2.0
-
-	func setup(sides: int) -> void:
-		_sides = sides
-		match sides:
-			4:  _color = Color(0.20, 0.80, 0.40, 0.90)
-			6:  _color = Color(0.30, 0.60, 1.00, 0.90)
-			8:  _color = Color(0.70, 0.30, 1.00, 0.90)
-			10: _color = Color(1.00, 0.60, 0.20, 0.90)
-			20: _color = Color(1.00, 0.85, 0.10, 0.90)
-			_:  _color = Color(0.30, 0.60, 1.00, 0.90)
-		queue_redraw()
-
-	func _get_vertices() -> PackedVector2Array:
-		var center := size / 2.0
-		var radius := minf(size.x, size.y) * 0.42
-		var verts := PackedVector2Array()
-		match _sides:
-			4:
-				var angles_d4: Array[float] = [-90.0, 30.0, 150.0]
-				for deg in angles_d4:
-					var rad := deg_to_rad(deg)
-					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
-			6:
-				var angles_d6: Array[float] = [-45.0, 45.0, 135.0, 225.0]
-				for deg in angles_d6:
-					var rad := deg_to_rad(deg)
-					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
-			8:
-				var angles_d8: Array[float] = [-90.0, 0.0, 90.0, 180.0]
-				for deg in angles_d8:
-					var rad := deg_to_rad(deg)
-					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
-			10:
-				for i in 5:
-					var deg := -90.0 + float(i) * 72.0
-					var rad := deg_to_rad(deg)
-					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
-			20:
-				for i in 6:
-					var deg := -90.0 + float(i) * 60.0
-					var rad := deg_to_rad(deg)
-					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
-			_:
-				for i in 6:
-					var deg := -90.0 + float(i) * 60.0
-					var rad := deg_to_rad(deg)
-					verts.append(center + Vector2(cos(rad), sin(rad)) * radius)
-		return verts
-
-	func _draw() -> void:
-		var verts := _get_vertices()
-		if verts.size() < 3:
-			return
-		draw_colored_polygon(verts, _color)
-		var outline_color := Color(1.0, 1.0, 1.0, 0.6)
-		for i in verts.size():
-			draw_line(verts[i], verts[(i + 1) % verts.size()], outline_color, 2.0)
-
-	func play_animation(result: int) -> void:
-		_number_label.text = "?"
-		scale = Vector2.ONE
-		rotation_degrees = 0.0
-		queue_redraw()
-
-		var tween1 := create_tween()
-		tween1.tween_property(self, "rotation_degrees", 360.0, 0.55).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		await tween1.finished
-
-		rotation_degrees = 0.0
-		_number_label.text = str(result)
-		queue_redraw()
-
-		var tween2 := create_tween()
-		tween2.tween_property(self, "scale", Vector2(1.30, 1.30), 0.12).set_ease(Tween.EASE_OUT)
-		await tween2.finished
-
-		var tween3 := create_tween()
-		tween3.tween_property(self, "scale", Vector2(1.0, 1.0), 0.20).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
-		await tween3.finished
-
-# ─── End DiceNode ──────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════
+# SEÑALES
+# ═══════════════════════════════════════════════════════════════════════════
 
 signal card_played_by_ui(player: int, card_index: int)
 signal discard_pass_requested(player: int)
@@ -119,23 +30,11 @@ signal attack_card_cancelled
 @onready var turn_overlay_label: Label = $TurnOverlay/Label
 
 # --- Zone 1: Action buttons (x=0, w=240, below left card panel) ---
-var _cards_panel: PanelContainer
-var _placement_confirm_btn: Button
+# (Ahora manejado por ActionPanel en escena)
 
 # --- Right column info panel (x=910, y=480, w=242, h=168) ---
 # Shared by dice/messages AND defense request
-var _info_panel: PanelContainer
-var _dice_type_label: Label
-var _dice_result_label: Label
-var _dice_zone_gen: int = 0
-var defense_title: Label
-var _defense_play_btn: Button
-var defense_pass_btn: Button
 var _defense_card_index: int = -1
-
-# --- Zone 4 merged into Zone 1 ---
-var done_btn: Button
-var discard_pass_btn: Button
 
 # Double-tap state
 var _last_tapped_hand_idx: int = -1
@@ -150,19 +49,13 @@ var _selected_discard: Array[int] = []
 var _placement_player: int = 0
 var _placement_label: Label
 
-# History panel
-var _history_scroll: ScrollContainer
-var _history_list: VBoxContainer
-var _pending_history: Dictionary = {}
+# Scene-referenced components (instanciados en hud.tscn)
+@onready var _hand_panel: HandPanel = $HandPanel
+@onready var _info_panel: InfoPanel = $InfoPanel
+@onready var _history_panel: HistoryPanel = $HistoryPanel
+@onready var _action_panel: ActionPanel = $ActionPanel
 
-# Deck panel (unused but kept for signal handler guard)
-var _draw_count_label: Label
-var _discard_count_label: Label
-var _discard_card_rect: ColorRect
-
-# Left hand (card sprites on left panel)
-var _left_hand_container: Control
-var _card_textures: Dictionary = {}
+# Deck panel (removed — deck counts were moved to the board overlay)
 
 # Waiting overlay (online)
 var _waiting_overlay: PanelContainer
@@ -182,7 +75,6 @@ var _roll_discard_mode: bool = false
 signal _roll_completed
 
 # Generation counters
-var _dice_panel_gen: int = 0
 var _turn_overlay_gen: int = 0
 
 # Layout constants
@@ -199,28 +91,51 @@ const INFO_H      := 168.0   # info panel height
 
 func _ready() -> void:
 	_card_scene = load("res://scenes/cards/card.tscn")
-	_load_card_textures()
 	_create_placement_label()
-	_create_left_hand_panel()
-	_create_cards_zone()
-	_create_info_panel()
-	_create_history_panel()
+	# _create_hand_panel() - Ahora instanciado en escena
+	# _create_cards_zone() - Ahora reemplazado por ActionPanel en escena
+	# _create_info_panel() - Ahora instanciado en escena
+	# _create_history_panel() - Ahora instanciado en escena
 	_create_waiting_overlay()
 	_create_dice_roll_panel()
-	($TopBar as Control).visible = false
+	# Reposition TopBar over the board's decorative top border so the turn
+	# label (and P2's face-down cards) are actually visible; it was hidden
+	# because it sat underneath the HistoryPanel at (0,0).
+	var top_bar := $TopBar as Control
+	top_bar.visible = true
+	top_bar.set_anchors_preset(Control.PRESET_TOP_LEFT)  # scene had center-top anchors
+	top_bar.position = Vector2(BOARD_X, 6.0)
+	top_bar.size = Vector2(BOARD_SIZE, 64.0)
+	top_bar.get_node("TurnLabel").horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	turn_label.add_theme_font_size_override("font_size", 20)
+	turn_label.add_theme_color_override("font_color", Color.WHITE)
+	turn_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	turn_label.add_theme_constant_override("outline_size", 6)
+	move_child(top_bar, get_child_count() - 1)  # draw above HistoryPanel
+	_connect_signals_components()  # Conectar señales de componentes
 	_connect_signals()
-	_set_all_action_buttons_hidden()
+	_action_panel.hide_all_buttons()
 	turn_overlay.visible = false
 	turn_overlay.position = Vector2(415, 284)
 	turn_overlay.size = Vector2(320, 80)
 	move_child(turn_overlay, get_child_count() - 1)
 	move_child(_waiting_overlay, get_child_count() - 1)
 
+func _connect_signals_components() -> void:
+	# Conectar señales de componentes UI instanciados en escena
+	_hand_panel.card_tapped.connect(_on_hand_card_tapped)
+	_info_panel.defense_play_requested.connect(_on_defense_play_btn_pressed)
+	_info_panel.defense_pass_requested.connect(_on_defense_pass_btn_pressed)
+	_action_panel.discard_pass_requested.connect(_on_discard_pass_btn_pressed)
+	_action_panel.done_requested.connect(_on_done_btn_pressed)
+	_action_panel.placement_confirmed.connect(_on_placement_confirm_btn_pressed)
+
 func _connect_signals() -> void:
 	TurnManager.turn_started.connect(_on_turn_started)
 	TurnManager.phase_changed.connect(_on_phase_changed)
 	TurnManager.defense_requested.connect(_on_defense_requested)
 	TurnManager.movement_rolled.connect(_on_movement_rolled)
+	TurnManager.movement_points_changed.connect(_on_movement_points_changed)
 	TurnManager.attack_resolved.connect(_on_attack_resolved)
 	TurnManager.turn_ended.connect(_on_turn_ended_history)
 	CardSystem.hand_changed.connect(_on_hand_changed)
@@ -246,199 +161,28 @@ func _make_zone_panel(x: float, w: float, bg: Color) -> PanelContainer:
 
 # ─── Zone 1: Action buttons ────────────────────────────────────
 
-func _create_cards_zone() -> void:
-	_cards_panel = _make_zone_panel(0.0, 240.0, Color(0.10, 0.10, 0.10))
-	add_child(_cards_panel)
-	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 4)
-	_cards_panel.add_child(vbox)
-
-	discard_pass_btn = _make_action_btn("Discard & Pass", 0)
-	discard_pass_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox.add_child(discard_pass_btn)
-
-	done_btn = _make_action_btn("Done", 0)
-	done_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox.add_child(done_btn)
-
-	_placement_confirm_btn = _make_action_btn("Confirm Placement", 0)
-	_placement_confirm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_placement_confirm_btn.visible = false
-	vbox.add_child(_placement_confirm_btn)
-
-	discard_pass_btn.pressed.connect(_on_discard_pass_btn_pressed)
-	done_btn.pressed.connect(_on_done_btn_pressed)
-	_placement_confirm_btn.pressed.connect(_on_placement_confirm_btn_pressed)
-
-func _make_action_btn(label: String, min_w: int) -> Button:
-	var btn := Button.new()
-	btn.text = label
-	if min_w > 0:
-		btn.custom_minimum_size = Vector2(min_w, 0)
-	return btn
+# _create_cards_zone() - Eliminada, ahora se usa ActionPanel en escena
 
 # ─── Right info panel: dice/messages + defense ─────────────────
 
-func _create_info_panel() -> void:
-	_info_panel = PanelContainer.new()
-	_info_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	_info_panel.position = Vector2(RIGHT_X, INFO_Y)
-	_info_panel.size = Vector2(RIGHT_W, INFO_H)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.08, 0.08, 0.15)
-	style.border_width_top = 1
-	style.border_color = Color(0.35, 0.35, 0.35)
-	_info_panel.add_theme_stylebox_override("panel", style)
-	add_child(_info_panel)
+# Funciones _create_* comentadas porque ahora los componentes están en la escena
+# func _create_info_panel() - Ya no se usa
+# func _create_hand_panel() - Ya no se usa
+# func _create_history_panel() - Ya no se usa
 
-	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 4)
-	_info_panel.add_child(vbox)
+# ─── Hand panel (card sprites on left) ─────────────────────────
 
-	# Dice / message section
-	_dice_type_label = Label.new()
-	_dice_type_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_dice_type_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_dice_type_label.add_theme_font_size_override("font_size", 12)
-	vbox.add_child(_dice_type_label)
-
-	_dice_result_label = Label.new()
-	_dice_result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_dice_result_label.add_theme_font_size_override("font_size", 34)
-	vbox.add_child(_dice_result_label)
-
-	# Defense section (hidden until defense is requested)
-	defense_title = Label.new()
-	defense_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	defense_title.add_theme_font_size_override("font_size", 13)
-	defense_title.add_theme_color_override("font_color", Color(1.0, 0.8, 0.3))
-	defense_title.visible = false
-	vbox.add_child(defense_title)
-
-	_defense_play_btn = Button.new()
-	_defense_play_btn.text = "Play Defense Card"
-	_defense_play_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_defense_play_btn.visible = false
-	_defense_play_btn.pressed.connect(_on_defense_play_btn_pressed)
-	vbox.add_child(_defense_play_btn)
-
-	defense_pass_btn = Button.new()
-	defense_pass_btn.text = "Pass (take hit)"
-	defense_pass_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	defense_pass_btn.visible = false
-	defense_pass_btn.pressed.connect(_on_defense_pass_btn_pressed)
-	vbox.add_child(defense_pass_btn)
-
-func _show_defense_zone() -> void:
-	defense_title.visible = true
-	_defense_play_btn.visible = _defense_card_index >= 0
-	defense_pass_btn.visible = true
-
-func _hide_defense_zone() -> void:
-	defense_title.visible = false
-	_defense_play_btn.visible = false
-	defense_pass_btn.visible = false
-
-# ─── Left hand panel (card sprites) ────────────────────────────
-
-const CARD_W := 110.0
-const CARD_H := 154.0
-const STACK_OFFSET := 7.0
-const CARD_GROUP_GAP := 12.0
-
-func _create_left_hand_panel() -> void:
-	_left_hand_container = Control.new()
-	_left_hand_container.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	_left_hand_container.position = Vector2(12.0, 20.0)
-	_left_hand_container.size = Vector2(220.0, 530.0)
-	add_child(_left_hand_container)
-
-func _load_card_textures() -> void:
-	_card_textures[CardType.Type.MOVEMENT] = load("res://assets/sprites/cards/card-move.png")
-	_card_textures[CardType.Type.ATTACK]   = load("res://assets/sprites/cards/card-attack.png")
-	_card_textures[CardType.Type.DEFENSE]  = load("res://assets/sprites/cards/card-defense.png")
-
-func _get_card_texture(type: int) -> Texture2D:
-	return _card_textures.get(type, null)
-
-func _rebuild_left_hand(hand: Array) -> void:
-	for child in _left_hand_container.get_children():
-		child.queue_free()
-	var type_order: Array[int] = [CardType.Type.MOVEMENT, CardType.Type.ATTACK, CardType.Type.DEFENSE]
-	var groups: Dictionary = {}
-	for i in hand.size():
-		var t: int = hand[i]
-		if not groups.has(t):
-			groups[t] = []
-		groups[t].append(i)
-	var y := 0.0
-	for type in type_order:
-		if not groups.has(type):
-			continue
-		var indices: Array = groups[type]
-		var count := indices.size()
-		var group := Control.new()
-		group.name = "Stack_%d" % type
-		group.position = Vector2(0.0, y)
-		group.size = Vector2(CARD_W + (count - 1) * STACK_OFFSET, CARD_H + (count - 1) * STACK_OFFSET)
-		_left_hand_container.add_child(group)
-		for vi in range(count - 1, -1, -1):
-			var hand_idx: int = indices[vi]
-			var offset := float(vi) * STACK_OFFSET
-			var card_ctrl := Control.new()
-			card_ctrl.name = "Card_%d" % hand_idx
-			card_ctrl.position = Vector2(offset, offset)
-			card_ctrl.size = Vector2(CARD_W, CARD_H)
-			group.add_child(card_ctrl)
-			var tex_rect := TextureRect.new()
-			tex_rect.texture = _get_card_texture(type)
-			tex_rect.expand_mode = TextureRect.EXPAND_FIT_WIDTH_PROPORTIONAL
-			tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-			tex_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-			tex_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			card_ctrl.add_child(tex_rect)
-			var glow := Panel.new()
-			glow.name = "Glow"
-			glow.set_anchors_preset(Control.PRESET_FULL_RECT)
-			glow.visible = false
-			glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			var gs := StyleBoxFlat.new()
-			gs.bg_color = Color(0, 0, 0, 0)
-			gs.border_width_left = 4; gs.border_width_right = 4
-			gs.border_width_top = 4; gs.border_width_bottom = 4
-			gs.border_color = Color(1.0, 0.85, 0.1, 1.0)
-			gs.corner_radius_top_left = 6; gs.corner_radius_top_right = 6
-			gs.corner_radius_bottom_left = 6; gs.corner_radius_bottom_right = 6
-			glow.add_theme_stylebox_override("panel", gs)
-			card_ctrl.add_child(glow)
-			var btn := Button.new()
-			btn.flat = true
-			btn.set_anchors_preset(Control.PRESET_FULL_RECT)
-			var hi := hand_idx
-			var tp := type
-			btn.pressed.connect(func(): _on_left_card_pressed(hi, tp))
-			card_ctrl.add_child(btn)
-		if count > 1:
-			var badge := Label.new()
-			badge.text = "x%d" % count
-			badge.position = Vector2(CARD_W - 28.0, 4.0)
-			badge.size = Vector2(28.0, 20.0)
-			badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-			badge.add_theme_font_size_override("font_size", 14)
-			group.add_child(badge)
-		y += CARD_H + (count - 1) * STACK_OFFSET + CARD_GROUP_GAP
-
-func _on_left_card_pressed(hand_idx: int, _type: int) -> void:
+func _on_hand_card_tapped(hand_idx: int, _card_type: CardType.Type) -> void:
 	if _discard_mode:
 		if hand_idx in _selected_discard:
 			_selected_discard.erase(hand_idx)
 		else:
 			_selected_discard.append(hand_idx)
-		_update_left_hand_discard_display()
+		_hand_panel.set_discard_selection(_selected_discard)
+		if _selected_discard.size() > 0:
+			show_discard_confirm(_selected_discard.size())
+		else:
+			hide_discard_confirm()
 		return
 	if TurnManager.phase != TurnManager.Phase.PLAY_CARD:
 		return
@@ -447,28 +191,28 @@ func _on_left_card_pressed(hand_idx: int, _type: int) -> void:
 	var hand := CardSystem.get_hand(TurnManager.current_player)
 	if hand_idx >= hand.size():
 		return
-	var card_type: int = hand[hand_idx]
-	if card_type == CardType.Type.DEFENSE:
-		_show_message("Defense cards are reactive only")
+	var actual_card_type: int = hand[hand_idx]
+	if actual_card_type == CardType.Type.DEFENSE:
+		_info_panel.show_message("Defense cards are reactive only")
 		return
-	if card_type == CardType.Type.ATTACK and not _has_valid_attacker():
-		_show_message("No pawns adjacent to enemies")
+	if actual_card_type == CardType.Type.ATTACK and not _has_valid_attacker():
+		_info_panel.show_message("No pawns adjacent to enemies")
 		return
-	if card_type == CardType.Type.ATTACK:
+	if actual_card_type == CardType.Type.ATTACK:
 		if _pending_card_index == hand_idx:
 			# Toggle off: cancel attack card selection
 			_pending_card_index = -1
 			_last_tapped_hand_idx = -1
-			_update_left_hand_selection()
-			discard_pass_btn.visible = true
+			_hand_panel.highlight_cards_of_type(-1)
+			_action_panel.show_discard_pass()
 			attack_card_cancelled.emit()
 			return
 		_pending_card_index = hand_idx
 		_last_tapped_hand_idx = -1
-		_update_left_hand_selection()
+		_hand_panel.highlight_cards_of_type(actual_card_type)
 		attack_card_pending.emit(TurnManager.current_player, hand_idx)
 		return
-	if card_type == CardType.Type.MOVEMENT:
+	if actual_card_type == CardType.Type.MOVEMENT:
 		card_played_by_ui.emit(TurnManager.current_player, hand_idx)
 		return
 	var now := Time.get_ticks_msec() / 1000.0
@@ -480,69 +224,15 @@ func _on_left_card_pressed(hand_idx: int, _type: int) -> void:
 	if is_double:
 		_pending_card_index = -1
 		_last_tapped_hand_idx = -1
-		_update_left_hand_selection()
+		_hand_panel.highlight_cards_of_type(-1)
 		card_played_by_ui.emit(TurnManager.current_player, hand_idx)
 	else:
 		_pending_card_index = hand_idx
-		_update_left_hand_selection()
-		_show_message("Tap again to play")
-
-func _update_left_hand_selection() -> void:
-	var selected_type := -1
-	if _pending_card_index >= 0:
-		var hand := CardSystem.get_hand(TurnManager.current_player)
-		if _pending_card_index < hand.size():
-			selected_type = hand[_pending_card_index]
-	for stack in _left_hand_container.get_children():
-		var sname := stack.name as String
-		if not sname.begins_with("Stack_"):
-			continue
-		var stack_type := int(sname.split("_")[1])
-		var is_sel := selected_type != -1 and stack_type == selected_type
-		stack.modulate = Color(1, 1, 1, 1) if selected_type == -1 or is_sel \
-			else Color(0.35, 0.35, 0.35, 1.0)
-		for card_ctrl in stack.get_children():
-			if not (card_ctrl.name as String).begins_with("Card_"):
-				continue
-			var g := card_ctrl.get_node_or_null("Glow")
-			if g:
-				g.visible = is_sel
-
-func _update_left_hand_discard_display() -> void:
-	for stack in _left_hand_container.get_children():
-		if not (stack.name as String).begins_with("Stack_"):
-			continue
-		for card_ctrl in stack.get_children():
-			if not (card_ctrl.name as String).begins_with("Card_"):
-				continue
-			var hi := int((card_ctrl.name as String).split("_")[1])
-			card_ctrl.modulate = Color(1.0, 0.45, 0.45, 1.0) if hi in _selected_discard \
-				else Color(1.0, 1.0, 1.0, 1.0)
-	if _selected_discard.size() > 0:
-		show_discard_confirm(_selected_discard.size())
-	else:
-		hide_discard_confirm()
+		_hand_panel.highlight_cards_of_type(actual_card_type)
+		_info_panel.show_message("Tap again to play")
 
 # ─── History panel (right column, top section) ─────────────────
-
-func _create_history_panel() -> void:
-	var panel := PanelContainer.new()
-	panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	panel.position = Vector2(RIGHT_X, 0)
-	panel.size = Vector2(RIGHT_W, INFO_Y)
-	add_child(panel)
-	var vbox := VBoxContainer.new()
-	panel.add_child(vbox)
-	var title := Label.new()
-	title.text = "History"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(title)
-	_history_scroll = ScrollContainer.new()
-	_history_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_child(_history_scroll)
-	_history_list = VBoxContainer.new()
-	_history_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_history_scroll.add_child(_history_list)
+# Ya no se crea dinámicamente, está instanciado en hud.tscn
 
 # ─── Deck display (guard only — panel not shown) ───────────────
 
@@ -624,33 +314,38 @@ func _create_dice_roll_panel() -> void:
 	vbox.add_child(_roll_node)
 
 	_roll_btn = Button.new()
-	_roll_btn.text = "¡Tirar!"
+	_roll_btn.text = "Roll!"
 	_roll_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_roll_btn.pressed.connect(_on_roll_btn_pressed)
 	vbox.add_child(_roll_btn)
 
 	_roll_confirm_btn = Button.new()
-	_roll_confirm_btn.text = "Confirmar Descarte"
+	_roll_confirm_btn.text = "Confirm Discard"
 	_roll_confirm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_roll_confirm_btn.visible = false
 	_roll_confirm_btn.pressed.connect(_on_roll_confirm_btn_pressed)
 	vbox.add_child(_roll_confirm_btn)
 
 	_roll_cancel_btn = Button.new()
-	_roll_cancel_btn.text = "Cancelar"
+	_roll_cancel_btn.text = "Cancel"
 	_roll_cancel_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_roll_cancel_btn.visible = false
 	_roll_cancel_btn.pressed.connect(_on_roll_cancel_btn_pressed)
 	vbox.add_child(_roll_cancel_btn)
 
 func request_roll(die_sides: int, cancellable: bool = false) -> int:
-	assert(not _roll_in_progress, "[HUD] request_roll called while a roll is already in progress")
+	if _roll_in_progress:
+		# Never assert here: a hard stop corrupts the roll pipeline. Report and
+		# reject the new request instead so the caller can bail out cleanly.
+		push_warning("[HUD] request_roll ignored: a roll is already in progress")
+		return -1
 	_roll_in_progress = true
 	_roll_was_cancelled = false
 	_roll_discard_mode = false
 	_roll_pending_value = DiceRoller.roll(die_sides)
-	_roll_type_label.text = "Tirar 1d%d" % die_sides
+	_roll_type_label.text = "Roll 1d%d" % die_sides
 	_roll_node.setup(die_sides)
+	_roll_node.clear_result()
 	_roll_node.visible = true
 	_roll_btn.visible = true
 	_roll_btn.disabled = false
@@ -680,7 +375,7 @@ func _on_roll_cancel_btn_pressed() -> void:
 		var active_player := NetworkManager.my_player_slot if NetworkManager.is_online \
 			else TurnManager.current_player
 		_rebuild_hand(active_player, CardSystem.get_hand(active_player))
-		discard_pass_btn.visible = true
+		_action_panel.show_discard_pass()
 	else:
 		# Cancel dice roll
 		_roll_was_cancelled = true
@@ -700,7 +395,7 @@ func _on_roll_confirm_btn_pressed() -> void:
 	var active_player := NetworkManager.my_player_slot if NetworkManager.is_online \
 		else TurnManager.current_player
 	CardSystem.selective_discard(active_player, indices)
-	_pending_history = {"player": active_player, "card": -1, "detail": "  Passed (discarded %d)" % indices.size()}
+	_history_panel.mark_discard_pass(active_player, indices.size())
 	discard_pass_requested.emit(active_player)
 
 func show_discard_confirm(count: int) -> void:
@@ -769,35 +464,51 @@ func _create_placement_label() -> void:
 # ─── Turn / phase handlers ─────────────────────────────────────
 
 func _on_turn_started(player: int) -> void:
-	turn_label.text = "Player %d" % player
+	# Defensive cleanup: never carry a dice popup into the next turn
+	_roll_panel.visible = false
+	_roll_in_progress = false
+	turn_label.text = "Player %d's Turn" % player
 	_rebuild_both_hands()
 	_set_all_action_buttons_hidden()
 	var is_my_turn := not NetworkManager.is_online or NetworkManager.my_player_slot == player
 	if is_my_turn:
-		discard_pass_btn.visible = true
+		_action_panel.show_discard_pass()
 	_update_waiting_overlay()
 
 func _on_phase_changed(phase: TurnManager.Phase) -> void:
 	_set_all_action_buttons_hidden()
+	_action_panel.visible = true  # may have been hidden for the defense prompt
+	_info_panel.hide_defense_request()
+	# Clear stale info when entering phases that own the info panel; leave it
+	# alone on END/RESOLVE_DEFENSE so attack results can fade naturally.
+	if phase == TurnManager.Phase.PLAY_CARD or phase == TurnManager.Phase.RESOLVE_MOVEMENT:
+		_info_panel.clear()
 	var is_my_turn := not NetworkManager.is_online \
 		or NetworkManager.my_player_slot == TurnManager.current_player
 	if is_my_turn:
 		match phase:
 			TurnManager.Phase.PLAY_CARD:
-				discard_pass_btn.visible = true
+				_action_panel.show_discard_pass()
 			TurnManager.Phase.RESOLVE_MOVEMENT:
-				done_btn.visible = true
+				_action_panel.show_done()
 			TurnManager.Phase.END:
 				pass
 	_update_waiting_overlay()
 
 func _on_movement_rolled(points: int) -> void:
-	_show_dice("1d4", points)
-	_pending_history["detail"] = "  Rolled %d pts" % points
+	_info_panel.show_points(points)
+	_history_panel.add_detail("  Rolled %d pts" % points)
+
+func _on_movement_points_changed(points_left: int) -> void:
+	if TurnManager.phase == TurnManager.Phase.RESOLVE_MOVEMENT:
+		_info_panel.show_points(points_left)
 
 func _on_defense_requested(_ap: Vector2i, _dp: Vector2i, die_sides: int) -> void:
 	var defender := 2 if TurnManager.current_player == 1 else 1
 	if NetworkManager.is_online and NetworkManager.my_player_slot != defender:
+		return
+	# AI handles its own defense - don't show UI
+	if GameConfig.is_ai(defender):
 		return
 	var hand := CardSystem.get_hand(defender)
 	_defense_card_index = -1
@@ -805,61 +516,31 @@ func _on_defense_requested(_ap: Vector2i, _dp: Vector2i, die_sides: int) -> void
 		if hand[i] == CardType.Type.DEFENSE:
 			_defense_card_index = i
 			break
-	defense_title.text = "P%d – Defend? (ATK: 1d%d)" % [defender, die_sides]
-	_show_defense_zone()
+	# The defense widgets render in the lower part of InfoPanel, which is
+	# covered by the opaque ActionPanel — hide it and raise InfoPanel so the
+	# defender can actually see and click "Play Defense Card" / "Pass".
+	_action_panel.visible = false
+	move_child(_info_panel, get_child_count() - 1)
+	_info_panel.show_defense_request(defender, die_sides, _defense_card_index >= 0)
 	_waiting_overlay.visible = false
 
 func _on_defense_play_btn_pressed() -> void:
-	_hide_defense_zone()
+	_info_panel.hide_defense_request()
+	_action_panel.visible = true
 	defense_chosen.emit(true, _defense_card_index)
 
 func _on_defense_pass_btn_pressed() -> void:
-	_hide_defense_zone()
+	_info_panel.hide_defense_request()
+	_action_panel.visible = true
 	defense_chosen.emit(false, -1)
 
 func _on_attack_resolved(_dp: Vector2i, pawn_survives: bool, attack_roll: int, defense_roll: int, attack_die_sides: int, defense_die_sides: int) -> void:
-	if defense_roll > 0:
-		_dice_type_label.text = "ATK %d vs DEF %d" % [attack_roll, defense_roll]
-		_dice_result_label.text = "Blocked!" if pawn_survives else "Hit!"
-	else:
-		_dice_type_label.text = "ATK %d" % attack_roll
-		_dice_result_label.text = "Hit!"
-	_dice_zone_gen += 1
-	var gen := _dice_zone_gen
-	get_tree().create_timer(2.0).timeout.connect(func():
-		if _dice_zone_gen == gen:
-			_dice_type_label.text = ""
-			_dice_result_label.text = ""
-	)
+	_info_panel.show_attack_result(attack_roll, defense_roll, pawn_survives, attack_die_sides, defense_die_sides)
 	if defense_die_sides > 0:
 		var outcome := "Blocked!" if pawn_survives else "Hit!"
-		_pending_history["detail"] = "  1d%d=%d vs 1d%d=%d → %s" % [attack_die_sides, attack_roll, defense_die_sides, defense_roll, outcome]
+		_history_panel.add_detail("  1d%d=%d vs 1d%d=%d → %s" % [attack_die_sides, attack_roll, defense_die_sides, defense_roll, outcome])
 	else:
-		_pending_history["detail"] = "  1d%d=%d → Hit! (undefended)" % [attack_die_sides, attack_roll]
-
-# ─── Dice / Status display ─────────────────────────────────────
-
-func _show_dice(die_label: String, result: int) -> void:
-	_dice_type_label.text = die_label
-	_dice_result_label.text = str(result)
-	_dice_zone_gen += 1
-	var gen := _dice_zone_gen
-	get_tree().create_timer(1.5).timeout.connect(func():
-		if _dice_zone_gen == gen:
-			_dice_type_label.text = ""
-			_dice_result_label.text = ""
-	)
-
-func _show_message(msg: String) -> void:
-	_dice_type_label.text = msg
-	_dice_result_label.text = ""
-	_dice_zone_gen += 1
-	var gen := _dice_zone_gen
-	get_tree().create_timer(2.0).timeout.connect(func():
-		if _dice_zone_gen == gen:
-			_dice_type_label.text = ""
-			_dice_result_label.text = ""
-	)
+		_history_panel.add_detail("  1d%d=%d → Hit! (undefended)" % [attack_die_sides, attack_roll])
 
 # ─── Turn overlay ──────────────────────────────────────────────
 
@@ -879,7 +560,7 @@ func _on_hand_changed(player: int, hand: Array) -> void:
 	if NetworkManager.is_online:
 		# Only refresh display when MY hand changes
 		if player == NetworkManager.my_player_slot:
-			_rebuild_left_hand(hand)
+			_hand_panel.rebuild_hand(hand)
 	else:
 		_rebuild_hand(player, hand)
 	_update_deck_display()
@@ -887,7 +568,7 @@ func _on_hand_changed(player: int, hand: Array) -> void:
 func _rebuild_both_hands() -> void:
 	if NetworkManager.is_online:
 		# In online mode always show only MY hand
-		_rebuild_left_hand(CardSystem.get_hand(NetworkManager.my_player_slot))
+		_hand_panel.rebuild_hand(CardSystem.get_hand(NetworkManager.my_player_slot))
 	else:
 		_rebuild_hand(1, CardSystem.get_hand(1))
 		_rebuild_hand(2, CardSystem.get_hand(2))
@@ -897,7 +578,7 @@ func _rebuild_hand(player: int, hand: Array) -> void:
 	if NetworkManager.is_online:
 		is_active = (player == NetworkManager.my_player_slot)
 	if is_active:
-		_rebuild_left_hand(hand)
+		_hand_panel.rebuild_hand(hand)
 
 func _has_valid_attacker() -> bool:
 	return GameManager.has_valid_attacker(TurnManager.current_player)
@@ -905,10 +586,8 @@ func _has_valid_attacker() -> bool:
 # ─── Button handlers ───────────────────────────────────────────
 
 func _set_all_action_buttons_hidden() -> void:
-	done_btn.visible = false
-	discard_pass_btn.visible = false
+	_action_panel.hide_all_buttons()
 	_placement_label.visible = false
-	_placement_confirm_btn.visible = false
 	_pending_card_index = -1
 	_last_tapped_hand_idx = -1
 	_discard_mode = false
@@ -929,8 +608,8 @@ func _on_discard_pass_btn_pressed() -> void:
 		return
 	_discard_mode = true
 	_selected_discard.clear()
-	discard_pass_btn.visible = false
-	_update_left_hand_discard_display()
+	_action_panel.hide_all_buttons()
+	_hand_panel.set_discard_selection(_selected_discard)
 
 # ─── Placement UI ──────────────────────────────────────────────
 
@@ -940,15 +619,18 @@ func show_placement_ui(player: int) -> void:
 	turn_label.text = "Player %d" % player
 	_placement_label.text = "Player %d — Place your pieces (0/6)" % player
 	_placement_label.visible = true
-	_placement_confirm_btn.visible = false
+	_action_panel.hide_all_buttons()
 
 func update_placement_count(n: int) -> void:
 	_placement_label.text = "Player %d — Place your pieces (%d/6)" % [_placement_player, n]
-	_placement_confirm_btn.visible = (n == 6)
+	if n == 6:
+		_action_panel.show_placement_confirm()
+	else:
+		_action_panel.hide_all_buttons()
 
 func hide_placement_ui() -> void:
 	_placement_label.visible = false
-	_placement_confirm_btn.visible = false
+	_action_panel.hide_all_buttons()
 
 func _on_placement_confirm_btn_pressed() -> void:
 	placement_confirmed.emit(_placement_player)
@@ -956,43 +638,14 @@ func _on_placement_confirm_btn_pressed() -> void:
 # ─── History ───────────────────────────────────────────────────
 
 func _on_event_logged_online(text: String) -> void:
-	_history_list.add_child(HSeparator.new())
-	var lbl := Label.new()
-	lbl.text = text
-	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_history_list.add_child(lbl)
-	_scroll_history_to_bottom()
+	_history_panel.add_event(text)
 
 func _on_card_played_history(player: int, type: CardType.Type) -> void:
-	_pending_history = {"player": player, "card": type, "detail": ""}
+	_history_panel.start_turn_entry(player, type)
 
 func _on_turn_ended_history(_player: int) -> void:
-	if _pending_history.is_empty():
-		return
-	_append_history_entry(
-		_pending_history.get("player", 0),
-		_pending_history.get("card", -1),
-		_pending_history.get("detail", "")
-	)
-	_pending_history = {}
+	_history_panel.finish_turn_entry()
 
-func _append_history_entry(player: int, card_type: int, detail: String) -> void:
-	_history_list.add_child(HSeparator.new())
-	var card_name: String
-	match card_type:
-		CardType.Type.MOVEMENT: card_name = "Movement"
-		CardType.Type.ATTACK:   card_name = "Attack"
-		CardType.Type.DEFENSE:  card_name = "Defense"
-		_:                      card_name = "Passed"
-	var lbl := Label.new()
-	lbl.text = "P%d -- %s\n%s" % [player, card_name, detail]
-	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_history_list.add_child(lbl)
-	_scroll_history_to_bottom()
-
-func _scroll_history_to_bottom() -> void:
-	await get_tree().process_frame
-	_history_scroll.scroll_vertical = int(_history_scroll.get_v_scroll_bar().max_value)
 
 # ─── Game over ─────────────────────────────────────────────────
 

@@ -41,8 +41,7 @@ func _on_game_started() -> void:
 	for child in get_children():
 		child.queue_free()
 	for pos in GameManager.board_state:
-		var team: int = GameManager.board_state[pos]
-		_spawn_pawn(pos, team)
+		_spawn_pawn(pos, GameManager.board_state[pos])
 	queue_redraw()
 
 func _spawn_pawn(board_pos: Vector2i, team: int) -> void:
@@ -89,6 +88,17 @@ func clear_placement_pawns(team: int) -> void:
 	for pos in to_remove:
 		pawn_nodes[pos].queue_free()
 		pawn_nodes.erase(pos)
+	queue_redraw()
+
+## Render board from a custom board state dictionary (used by tutorial puzzles)
+func render_board(board_state: Dictionary) -> void:
+	# Clear existing pawns
+	for pawn in pawn_nodes.values():
+		pawn.queue_free()
+	pawn_nodes.clear()
+	# Spawn pawns from provided board state
+	for pos in board_state:
+		_spawn_pawn(pos, board_state[pos])
 	queue_redraw()
 
 # --- Game phase methods ---

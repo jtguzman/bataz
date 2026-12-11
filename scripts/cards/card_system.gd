@@ -105,3 +105,10 @@ func _set_hand(player: int, hand: Array[CardType.Type]) -> void:
 		hand_p1 = hand
 	else:
 		hand_p2 = hand
+
+## Set hands directly (for tutorials/puzzles)
+func set_hands_direct(p1: Array[CardType.Type], p2: Array[CardType.Type]) -> void:
+	hand_p1 = p1.duplicate()
+	hand_p2 = p2.duplicate()
+	hand_changed.emit(1, hand_p1.duplicate())
+	hand_changed.emit(2, hand_p2.duplicate())
