@@ -112,8 +112,10 @@ func _test_log_state() -> void:
 # ---------------------------------------------------------------------------
 func connect_online() -> void:
 	is_online = true
-	var relay_url: String = ProjectSettings.get_setting(
-		"network/relay_url", "ws://localhost:5000")
+	# Web (itch.io) → relay público en Railway con TLS; desktop → localhost
+	var default_url := "wss://bataz-relay-production.up.railway.app" if OS.has_feature("web") \
+		else "ws://localhost:5000"
+	var relay_url: String = ProjectSettings.get_setting("network/relay_url", default_url)
 	_client = load("res://network/relay_client.gd").new()
 	_client.url = relay_url
 	add_child(_client)
