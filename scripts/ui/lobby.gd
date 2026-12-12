@@ -496,6 +496,11 @@ func _build_settings_overlay() -> void:
 
 func _on_connected() -> void:
 	_status_label.text = "Connected"
+	# Host headless: el autoload ya creó la sala al boot — consumir el
+	# código existente y no duplicar CREATE_ROOM en la misma conexión.
+	if NetworkManager.last_room_code != "":
+		_on_room_created(NetworkManager.last_room_code)
+		return
 	if _autohost:
 		NetworkManager.create_room()
 		return
