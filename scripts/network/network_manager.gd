@@ -27,6 +27,86 @@ var _client: Node = null       # relay_client.gd instance
 var _own_placement_sent: bool = false
 var _opponent_placement: Array = []  # Array of [x, y] pairs received from opponent
 
+# ── Online test harness (headless E2E repro) ──────────────────────────────
+# Args: --online-host-test (P1: autoplace + auto end-turn que imita el botón
+# "Discard & Pass") | --online-test=CODE (P2: confirma placement vacío y
+# loguea estado del turno + visibilidad del botón).
+# Vive AQUÍ (autoload) porque main.gd carga después de game_start.
+var _test_mode: String = ""   # "host" | "join" | ""
+var _test_room_code: String = ""
+var _test_log_path: String = ""
+
+# ---------------------------------------------------------------------------
+# Online test harness (headless E2E repro del bug "P2 sin botón Discard & Pass")
+# ---------------------------------------------------------------------------
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--onet="):
+			_test_mode = "join"
+			_test_room_code = a.get_slice("=", 1)
+			_test_log_path = "user://p2_client.log"
+		elif a == "--onet-host":
+			_test_mode = "host"
+			_test_log_path = "user://p1_client.log"
+	if _test_mode != "":
+		_test_log("boot mode=%s code=%s" % [_test_mode, _test_room_code])
+		game_start.connect(_on_test_game_start)
+		if _test_mode == "host":
+			# El lobby sin --bataz-autohost se queda en modo manual (headless
+			# no puede pulsar botones): el harness conecta y el lobby crea la
+			# sala en _on_connected.
+			connect_online.call_deferred()
+		# Nota: el joiner usa --bataz-autojoin=CODE (el lobby une solo).
+
+func _test_log(t: String) -> void:
+	var f := FileAccess.open(_test_log_path,
+		FileAccess.READ_WRITE if FileAccess.file_exists(_test_log_path) else FileAccess.WRITE)
+	if f == null: return
+	f.seek_end(); f.store_line("[%8.2f] %s" % [Time.get_ticks_msec() / 1000.0, t]); f.close()
+
+func _on_test_game_start(slot: int) -> void:
+	_test_log("game_start slot=%d my_slot=%d online=%s" % [slot, my_player_slot, is_online])
+	_run_online_test_flow(slot)
+
+func _run_online_test_flow(slot: int) -> void:
+	if slot == 1:
+		# P1 (host): colocar 6 peones en filas 4-5 y confirmar
+		await get_tree().create_timer(1.0).timeout
+		for c in 6:
+			GameManager.place_pawn(1, Vector2i(c, 4))
+			await get_tree().create_timer(0.15).timeout
+		GameManager.confirm_placement(1)
+		confirm_placement()
+		_test_log("p1 placed+confirmed pawns=%d" % GameManager.placement_p1.size())
+		# Esperar a que el juego arranque (finalize vía relay de P2)
+		await get_tree().create_timer(8.0).timeout
+		var tm := get_tree().root.get_node("TurnManager")
+		_test_log("p1 pre-end-turn player=%d phase=%s" % [
+			tm.current_player, TurnManager.Phase.keys()[tm.phase]])
+		if tm.current_player == 1:
+			end_turn()   # imita el botón "Discard & Pass" de P1
+			_test_log("p1 auto end_turn sent")
+		await get_tree().create_timer(6.0).timeout
+		_test_log_state()
+		_test_log("TEST_WINDOW_DONE")
+	else:
+		# P2 (join): el placement llega por relay; solo confirma (vacío ok)
+		await get_tree().create_timer(2.5).timeout
+		confirm_placement()
+		_test_log("p2 confirm sent (own dict size=%d)" % GameManager.placement_p2.size())
+		await get_tree().create_timer(14.0).timeout   # ~t+16.5: tras end_turn de P1
+		_test_log_state()
+		_test_log("TEST_WINDOW_DONE")
+
+func _test_log_state() -> void:
+	var tm := get_tree().root.get_node("TurnManager")
+	var scene := get_tree().current_scene
+	var btn: Node = scene.get_node_or_null("HUD/ActionPanel/VBox/DiscardPassBtn") if scene else null
+	var vis := "N/A(no_scene)" if btn == null else str(btn.visible)
+	_test_log("state player=%d phase=%s discard_btn_visible=%s my_slot=%d" % [
+		tm.current_player, TurnManager.Phase.keys()[tm.phase], vis, my_player_slot])
+
 # ---------------------------------------------------------------------------
 # connect_online
 # ---------------------------------------------------------------------------
