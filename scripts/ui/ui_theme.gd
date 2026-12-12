@@ -220,18 +220,22 @@ func _ensure_fade_layer() -> void:
 
 ## Cambia de escena con fade out → load → fade in
 func change_scene_faded(path: String, duration: float = 0.35) -> void:
+	print("[UITHEME-DBG] change_scene_faded inicio: %s" % path)
 	_ensure_fade_layer()
 	_fade_rect.visible = true
 	_fade_rect.mouse_filter = Control.MOUSE_FILTER_STOP
 	var tw := create_tween()
 	tw.tween_property(_fade_rect, "modulate:a", 1.0, duration * 0.5)
 	await tw.finished
+	print("[UITHEME-DBG] fade_out completo, change_scene")
 	get_tree().change_scene_to_file(path)
 	var tw2 := create_tween()
 	tw2.tween_property(_fade_rect, "modulate:a", 0.0, duration * 0.5)
 	await tw2.finished
 	_fade_rect.visible = false
 	_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	print("[UITHEME-DBG] change_scene_faded fin, scene=%s" % [
+		get_tree().current_scene.name if get_tree().current_scene else "NULL"])
 
 ## Pulso de entrada para nodes (escala 0.8 → 1.0 con bounce)
 func pop_in(node: Control, duration: float = 0.35) -> void:

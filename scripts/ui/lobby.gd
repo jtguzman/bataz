@@ -207,11 +207,13 @@ func _on_music_finished() -> void:
 	_active = false
 
 func _stop_music() -> void:
+	print("[P2-DBG] _stop_music inicio")
 	if is_instance_valid(_music):
 		var fade := create_tween()
 		fade.tween_property(_music, "volume_db", -40.0, 0.6)
 		await fade.finished
 		_music.stop()
+	print("[P2-DBG] _stop_music fin")
 
 # ── UI Construction ────────────────────────────────────────────────────────
 
@@ -529,8 +531,12 @@ func _on_game_start(slot: int) -> void:
 	_active = false
 	_status_label.text = "Starting game…"
 	_waiting_label.text = ""
+	print("[P2-DBG] antes de _stop_music")
 	await _stop_music()
+	print("[P2-DBG] después de _stop_music — cambiando escena")
 	UITheme.change_scene_faded("res://scenes/main.tscn")
+	print("[P2-DBG] change_scene_faded retornó, scene=%s" % [
+		get_tree().current_scene.name if get_tree().current_scene else "NULL"])
 	if _test_action:
 		NetworkManager.run_test_action()
 

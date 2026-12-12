@@ -215,6 +215,9 @@ func _run_online_test_flow(slot: int) -> void:
 		confirm_placement()
 		_test_log("p2 confirm sent (own dict size=%d)" % GameManager.placement_p2.size())
 		# ── Verificación del fix "Discard & Pass siempre disponible" ──────────
+		var scene_now := get_tree().current_scene
+		_test_log("pre-HUD-check scene=%s" % [
+			scene_now.name if scene_now else "NULL"])
 		# Tras el finalize por relay (turn_started(1)), P2 juega MOVEMENT y el
 		# HUD debe mostrar Done + Discard & Pass juntos en RESOLVE_MOVEMENT.
 		await get_tree().create_timer(3.0).timeout
