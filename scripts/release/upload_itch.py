@@ -1,109 +1,62 @@
 #!/usr/bin/env python3
-"""Sube el build web de Bataz a itch.io via la API Wharf (sin butler).
+"""Sube el build web de Bataz a itch.io.
+
+⚠️  La API v1 de itch.io NO expone endpoints de upload de builds — la
+    subida se hace desde el dashboard web (drag & drop) o con butler
+    (que usa una API interna no documentada con auth de browser).
+
+Este helper:
+  1. Verifica que el build zip exista.
+  2. Abre el dashboard de edits del juego en el navegador.
+  3. Imprime instrucciones paso a paso para el drag & drop.
 
 Uso:
-    export ITCH_API_KEY="tu-api-key"          # itch.io > Settings > API keys
-    python3 scripts/release/upload_itch.py    # descubre el game_id solo
+    python3 scripts/release/upload_itch.py [ruta_al_zip]
 
-Vars opcionales:
-    ITCH_GAME_ID   id numérico del juego (si no, se descubre via /my-games)
-    ITCH_CHANNEL   canal del build (default: html5)
-    BUILD_ZIP      ruta del zip (default: /tmp/bataz_web_build.zip)
+Env opcional:
+    ITCH_GAME_SLUG   slug del juego (default: bataz)
+    ITCH_USER        usuario de itch (default: sw1tchcat)
 """
-import json
 import os
 import sys
-import urllib.request
-import urllib.error
-import uuid
+import webbrowser
 
-API = "https://itch.io/api/1/jwt"
-FORGE = "https://files.forge.itch.zone"
-CHANNEL = os.environ.get("ITCH_CHANNEL", "html5")
-ZIP_PATH = os.environ.get("BUILD_ZIP", "/tmp/bataz_web_build.zip")
-KEY = os.environ.get("ITCH_API_KEY", "")
+BUILD_ZIP = sys.argv[1] if len(sys.argv) > 1 else "/tmp/bataz_web_build.zip"
+USER = os.environ.get("ITCH_USER", "sw1tchcat")
+SLUG = os.environ.get("ITCH_GAME_SLUG", "bataz")
+DASHBOARD_URL = f"https://{USER}.itch.io/{SLUG}/edits"
+GAME_URL = f"https://{USER}.itch.io/{SLUG}"
 
 
-def _get(url: str) -> dict:
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + KEY})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+def main() -> int:
+    if not os.path.isfile(BUILD_ZIP):
+        print(f"✗ Build zip no encontrado: {BUILD_ZIP}")
+        print("  Exportá primero:  godot --headless --export-release \"Web\"")
+        return 1
 
-
-def _post_multipart(url: str, fields: dict, file_field: str, file_path: str) -> dict:
-    boundary = uuid.uuid4().hex
-    body = b""
-    for k, v in fields.items():
-        body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
-    with open(file_path, "rb") as f:
-        data = f.read()
-    body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; "
-             f"filename=\"{os.path.basename(file_path)}\"\r\n"
-             "Content-Type: application/octet-stream\r\n\r\n").encode() + data + b"\r\n"
-    body += f"--{boundary}--\r\n".encode()
-    req = urllib.request.Request(url, data=body, method="POST", headers={
-        "Authorization": "Bearer " + KEY,
-        "Content-Type": f"multipart/form-data; boundary={boundary}",
-    })
-    with urllib.request.urlopen(req, timeout=1800) as r:
-        return json.loads(r.read().decode())
-
-
-def discover_game_id() -> int:
-    games = _get(API + "/my-games")
-    owned = games.get("owned_games", [])
-    for g in owned:
-        if "bataz" in g.get("title", "").lower():
-            print(f"Juego encontrado: {g['title']} (id={g['id']})")
-            return g["id"]
-    if len(owned) == 1:
-        g = owned[0]
-        print(f"Único juego en la cuenta, asumiendo: {g['title']} (id={g['id']})")
-        return g["id"]
-    print("Juegos en la cuenta:")
-    for g in owned:
-        print(f"  - {g['title']} (id={g['id']})")
-    sys.exit("Setea ITCH_GAME_ID con el id de Bataz (o crea el proyecto en itch.io/dashboard)")
-
-
-def commit_build(game_id: int, build_id: int) -> None:
-    """Descarga la firma del build y la commitea — lo publica en itch.io."""
-    sig_url = f"{FORGE}/{game_id}/{CHANNEL}/{build_id}/sign"
-    sig = urllib.request.urlopen(sig_url, timeout=60).read().decode()
-    req = urllib.request.Request(
-        f"{FORGE}/{game_id}/{CHANNEL}/{build_id}/commit",
-        data=sig.encode("utf-8"), method="POST",
-        headers={"Authorization": "Bearer " + KEY,
-                 "Content-Type": "text/plain"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        body = r.read().decode()
-    if r.status != 200:
-        sys.exit(f"Error al commitear build: HTTP {r.status} — {body[:300]}")
-    print(f"✅ Build {build_id} commiteado — {CHANNEL} publicado en itch.io")
-
-
-def main() -> None:
-    if not KEY:
-        sys.exit("Falta ITCH_API_KEY — generála en itch.io > user/settings/api-keys")
-    if not os.path.exists(ZIP_PATH):
-        sys.exit(f"No existe {ZIP_PATH} — ejecutá primero el export web")
-
-    me = _get(API + "/me")
-    print(f"Autenticado: {me.get('user', {}).get('username', '?')}")
-    game_id = int(os.environ.get("ITCH_GAME_ID") or discover_game_id())
-
-    print(f"Subiendo {ZIP_PATH} → canal '{CHANNEL}' …")
-    res = _post_multipart(f"{FORGE}/{game_id}/{CHANNEL}",
-                          {"client": "bataz-release-script", "uuid": uuid.uuid4().hex},
-                          "file", ZIP_PATH)
-    build_id = res.get("build_id")
-    if not build_id:
-        sys.exit("Error en upload: " + json.dumps(res)[:300])
-    print(f"Build subido: id={build_id} — firmando y commiteando…")
-    commit_build(game_id, build_id)
-    print(f"🎮 Listo: https://{me['user']['username']}.itch.io/ (puede tardar ~1 min en propagar)")
+    size_mb = os.path.getsize(BUILD_ZIP) / (1024 * 1024)
+    print(f"✓ Build listo: {BUILD_ZIP} ({size_mb:.1f} MB)")
+    print()
+    print("⚠️  itch.io API v1 no expone upload de builds (es interno del dashboard).")
+    print("   Abrimos el dashboard de edición — subís el zip con drag & drop.")
+    print()
+    print(f"   Dashboard: {DASHBOARD_URL}")
+    print(f"   Página pública: {GAME_URL}")
+    print()
+    print("Pasos en el dashboard:")
+    print("  1. Sección 'Uploads' → 'Upload files'")
+    print("  2. Arrastrá /tmp/bataz_web_build.zip (o clic para elegir)")
+    print("  3. Marcá la casilla 'This file will be played in the browser'")
+    print("  4. Botón 'Save & view page'")
+    print()
+    try:
+        webbrowser.open(DASHBOARD_URL)
+        print("→ Dashboard abierto en el navegador.")
+    except Exception as e:
+        print(f"→ No se pudo abrir el navegador: {e}")
+        print(f"  Abrí manualmente: {DASHBOARD_URL}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
-
+    sys.exit(main())
