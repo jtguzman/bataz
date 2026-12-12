@@ -1,6 +1,6 @@
 const WebSocket = require('ws');
 
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
 // In-memory state
 const rooms = new Map();    // code -> { p1: WebSocket | null, p2: WebSocket | null }
