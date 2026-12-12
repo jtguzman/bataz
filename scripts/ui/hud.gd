@@ -48,6 +48,7 @@ var _discard_mode: bool = false
 var _selected_discard: Array[int] = []
 var _placement_player: int = 0
 var _placement_label: Label
+var _fullscreen_btn: Button
 
 # Scene-referenced components (instanciados en hud.tscn)
 @onready var _hand_panel: HandPanel = $HandPanel
@@ -98,6 +99,7 @@ func _ready() -> void:
 	# _create_history_panel() - Ahora instanciado en escena
 	_create_waiting_overlay()
 	_create_dice_roll_panel()
+	_create_fullscreen_button()
 	# Reposition TopBar over the board's decorative top border so the turn
 	# label (and P2's face-down cards) are actually visible; it was hidden
 	# because it sat underneath the HistoryPanel at (0,0).
@@ -143,6 +145,26 @@ func _connect_signals() -> void:
 	GameManager.game_over.connect(_on_game_over)
 	if NetworkManager.is_online:
 		NetworkManager.event_logged.connect(_on_event_logged_online)
+
+# ─── Fullscreen ────────────────────────────────────────────────
+
+## Botón flotante en la esquina superior derecha: alterna fullscreen
+## (en web requiere gesto de usuario — el click del botón lo es)
+func _create_fullscreen_button() -> void:
+	_fullscreen_btn = Button.new()
+	_fullscreen_btn.text = "⛶"
+	_fullscreen_btn.tooltip_text = "Fullscreen / Windowed"
+	_fullscreen_btn.focus_mode = Control.FOCUS_NONE
+	_fullscreen_btn.position = Vector2(1152.0 - 44.0, 8.0)
+	_fullscreen_btn.size = Vector2(36.0, 36.0)
+	_fullscreen_btn.pressed.connect(_toggle_fullscreen)
+	add_child(_fullscreen_btn)
+
+func _toggle_fullscreen() -> void:
+	var is_full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+	DisplayServer.window_set_mode(
+		DisplayServer.WINDOW_MODE_WINDOWED if is_full
+		else DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 # ─── Zone helpers ──────────────────────────────────────────────
 

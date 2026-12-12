@@ -26,9 +26,6 @@ TutorialManager="*res://scripts/tutorial/tutorial_manager.gd"
 SettingsManager="*res://scripts/settings/settings_manager.gd"
 PlayerStats="*res://scripts/progression/player_stats.gd"
 PuzzleProgress="*res://scripts/tutorial/puzzle_progress.gd"
-MCPScreenshot="*res://addons/godot_mcp/mcp_screenshot_service.gd"
-MCPInputService="*res://addons/godot_mcp/mcp_input_service.gd"
-MCPGameInspector="*res://addons/godot_mcp/mcp_game_inspector_service.gd"
 
 [display]
 

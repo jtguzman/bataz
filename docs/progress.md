@@ -79,7 +79,25 @@
 
 ---
 
-## Milestone 8 — Polish & Platform
+## Milestone 8 — Tutorial Puzzle System
+- [x] AI opponent system removed (Phase 0)
+- [x] TutorialPuzzle resource class created
+- [x] PuzzleManager controller implemented
+- [x] Core systems updated for puzzle state loading
+- [x] Tutorial mode added to GameConfig
+- [x] Beginner tier puzzles created (12 puzzles)
+- [x] Puzzle UI system with hints and restart
+- [x] Progress saving system (PuzzleProgress autoload)
+- [x] Puzzle selection UI with unlock system
+- [x] Tutorial button integrated in lobby
+- [ ] Intermediate tier puzzles (12 puzzles)
+- [ ] Advanced tier puzzles (8 puzzles)
+- [ ] Victory animations and polish
+- [ ] Achievement system
+
+---
+
+## Milestone 9 — Polish & Platform
 - [ ] Mobile touch input — touch events handled in board.gd (InputEventScreenTouch), needs real device test
 - [ ] Screen scaling on portrait — untested
 - [ ] Sound effects (dice roll, pawn remove, card play)
@@ -89,7 +107,50 @@
 
 ---
 
+## Milestone 10 — Code Refactoring ✅ COMPLETADO
+**Fecha**: 2026-04-17
+
+### Objetivo
+Eliminar "God Objects" (Main.gd y HUD.gd) extrayendo lógica a Controllers y Componentes UI.
+
+### Resultados
+- [x] **Main.gd**: 679 → 375 líneas (-304 líneas, -44.8%)
+- [x] **HUD.gd**: 1008 → 666 líneas (-342 líneas, -34.0%)
+- [x] **Total reducido**: -646 líneas (-38.3%)
+
+### Controllers Creados (5)
+- [x] MusicController (165 líneas) - Crossfade automático, 4 tracks, track de victoria
+- [x] PlacementController (160 líneas) - Fase de colocación inicial de 6 pawns
+- [x] MovementController (130 líneas) - Movimiento con validación y puntos
+- [x] AttackController (248 líneas) - Ataques con carta o directos, animaciones
+- [x] DefenseController (153 líneas) - Defensa reactiva, coordinación de rolls online/local
+
+### Componentes UI Creados (4)
+- [x] DiceNode (176 líneas) - Dado animado con formas geométricas (d4-d20)
+- [x] HandPanel (251 líneas) - Cartas agrupadas, stacking, badges, modos de selección
+- [x] InfoPanel (181 líneas) - Mensajes temporales, UI de defensa, auto-limpieza
+- [x] HistoryPanel (160 líneas) - Log de acciones con auto-scroll
+
+### Mejoras Arquitecturales
+- [x] Separación de responsabilidades (SRP - Single Responsibility Principle)
+- [x] Dependency Injection (controllers reciben referencias vía setup())
+- [x] Component Pattern (UI reutilizable)
+- [x] Signal-based communication (controllers emiten signals)
+- [x] Código completamente documentado (doc comments en todos los archivos)
+- [x] Testing facilitado (módulos independientes)
+
+### Documentación Actualizada
+- [x] `development/architecture.md` - Arquitectura actualizada con controllers
+- [x] `development/REFACTORING_SUMMARY.md` - Resumen completo del refactoring
+- [x] `code-review/REFACTORING_PLAN.md` - Plan original (ejecutado)
+- [x] Todos los archivos nuevos con doc comments completos
+
+**Estado**: ✅ Refactoring completado y documentado. Código limpio, modular y listo para desarrollo activo.
+
+---
+
 ## Known Issues / Next Steps
 - P2 face-down cards in TopBar appear compressed — cosmetic, no gameplay impact
-- No sound effects yet (Milestone 8)
+- No sound effects yet (Milestone 9)
 - Mobile not tested on real device yet
+- Intermediate and advanced puzzle tiers need to be created (32 total puzzles planned)
