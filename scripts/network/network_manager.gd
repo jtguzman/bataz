@@ -58,6 +58,13 @@ func _ready() -> void:
 		elif a == "--onet-host":
 			_test_mode = "host"
 			_test_log_path = "user://p1_client.log"
+		elif a.begins_with("--online-test="):
+			# Alias de --onet=CODE — nomenclatura del harness v2 (main.gd
+			# _enter_tree usa este nombre, pero la escena inicial es lobby.tscn
+			# así que el autoload es el único punto que siempre corre).
+			_test_mode = "join"
+			_test_room_code = a.get_slice("=", 1)
+			_test_log_path = "user://p2_client.log"
 		elif a == "--onet-repro":
 			_test_log_path = "user://p2_client.log"
 			_run_button_repro.call_deferred()
@@ -77,6 +84,13 @@ func _ready() -> void:
 					f.store_string(code)
 					f.close()
 			)
+		elif _test_mode == "join":
+			# P2 headless: conecta al relay y se une a la sala del host.
+			# Espejo del flujo host — sin depender de main.gd _enter_tree
+			# (la escena inicial es lobby.tscn, main.tscn nunca carga al boot).
+			connect_online()
+			await connected
+			join_room(_test_room_code)
 
 ## Repro del bug "P2 sin botón Discard & Pass" corriendo en el boot REAL
 ## del juego (los autoloads compilan bien aquí, a diferencia de --script).
