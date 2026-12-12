@@ -40,6 +40,11 @@ var _test_log_path: String = ""
 var _repro_passes: int = 0
 var _repro_failures: PackedStringArray = []
 
+## Expone el modo de test al UI (lobby.gd consulta si el autoload ya
+## gestiona la conexión — evita doble CREATE_ROOM en el mismo frame).
+var test_mode: String:
+	get: return _test_mode
+
 # ---------------------------------------------------------------------------
 # Online test harness (headless E2E repro del bug "P2 sin botón Discard & Pass")
 # ---------------------------------------------------------------------------
@@ -262,6 +267,7 @@ func connect_online() -> void:
 # ---------------------------------------------------------------------------
 func create_room() -> void:
 	if _client:
+		print("[NET-DBG] create_room llamado, stack:\n%s" % [get_stack() if get_stack() else "no-stack"])
 		_client.create_room()
 
 func join_room(code: String) -> void:
