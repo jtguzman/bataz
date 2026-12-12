@@ -46,6 +46,11 @@ func _ready() -> void:
 	NetworkManager.join_failed.connect(_on_join_failed)
 	NetworkManager.connected.connect(_on_connected)
 	_handle_cli_autostart()
+	# Host headless: el autoload ya conectó y creó la sala al boot — no
+	# re-conectar (idempotente en connect_online) ni re-crear la sala.
+	# Consumir el room_code existente para mostrarlo en el lobby.
+	if NetworkManager.is_online and NetworkManager.last_room_code != "":
+		_on_room_created(NetworkManager.last_room_code)
 	# Fade in the UI card after 1 second
 	_ui_card.modulate.a = 0.0
 	await get_tree().create_timer(1.0).timeout

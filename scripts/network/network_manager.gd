@@ -19,6 +19,7 @@ signal defense_roll_received(def_roll: int, def_die_sides: int)
 # ---------------------------------------------------------------------------
 var is_online: bool = false
 var my_player_slot: int = 1  # 1 or 2, assigned by relay
+var last_room_code: String = ""  # set by _on_room_created; lobby.gd lo lee al cargar
 
 # ---------------------------------------------------------------------------
 # Private
@@ -58,6 +59,19 @@ func _ready() -> void:
 	if _test_mode != "":
 		_test_log("boot mode=%s code=%s" % [_test_mode, _test_room_code])
 		game_start.connect(_on_test_game_start)
+		if _test_mode == "host":
+			# Host headless: conecta al relay, crea sala y publica el room_code
+			# a /tmp para que el lanzador arranque P2 con el código correcto.
+			connect_online()
+			await connected
+			create_room()
+			room_created.connect(func(code: String) -> void:
+				_test_log("room_code=%s" % code)
+				var f := FileAccess.open("/tmp/bataz_room_code", FileAccess.WRITE)
+				if f:
+					f.store_string(code)
+					f.close()
+			)
 
 ## Repro del bug "P2 sin botón Discard & Pass" corriendo en el boot REAL
 ## del juego (los autoloads compilan bien aquí, a diferencia de --script).
@@ -223,6 +237,10 @@ func _test_log_state() -> void:
 # connect_online
 # ---------------------------------------------------------------------------
 func connect_online() -> void:
+	# Idempotente: el autoload conecta al boot (host headless) y lobby.gd
+	# re-intenta al cargar la escena — no duplicar la conexión ni la sala.
+	if is_online and _client:
+		return
 	is_online = true
 	# Web (itch.io) → relay público en Railway con TLS; desktop → localhost
 	var default_url := "wss://bataz-relay-production.up.railway.app" if OS.has_feature("web") \
@@ -390,6 +408,7 @@ func _on_connected() -> void:
 	connected.emit()
 
 func _on_room_created(code: String) -> void:
+	last_room_code = code
 	event_logged.emit("Room created: %s" % code)
 	room_created.emit(code)
 
