@@ -480,6 +480,12 @@ func _on_game_action_received(payload: Dictionary) -> void:
 		"DISCARD_AND_PASS":
 			TurnManager.on_discard_and_pass()
 
+		"END_TURN":
+			# El oponente terminó su turno — avanzar el turno local para
+			# que el juego continúe (end_turn emite turn_ended + _begin_turn
+			# para el jugador local).
+			TurnManager.end_turn()
+
 		"MOVE_PAWN":
 			var from := Vector2i(payload["from"][0], payload["from"][1])
 			var to   := Vector2i(payload["to"][0],   payload["to"][1])
