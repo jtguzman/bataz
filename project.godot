@@ -26,6 +26,7 @@ TutorialManager="*res://scripts/tutorial/tutorial_manager.gd"
 SettingsManager="*res://scripts/settings/settings_manager.gd"
 PlayerStats="*res://scripts/progression/player_stats.gd"
 PuzzleProgress="*res://scripts/tutorial/puzzle_progress.gd"
+UITheme="*res://scripts/ui/ui_theme.gd"
 
 [display]
 

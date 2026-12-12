@@ -355,7 +355,7 @@ func _on_puzzle_completed(puzzle_id: String, stars: int) -> void:
 	add_child(label)
 	await get_tree().create_timer(2.0).timeout
 	# Return to lobby
-	get_tree().change_scene_to_file("res://scenes/ui/lobby.tscn")
+	UITheme.change_scene_faded("res://scenes/ui/lobby.tscn")
 
 func _on_puzzle_failed() -> void:
 	print("[Main] Puzzle failed - turn limit exceeded")
@@ -382,7 +382,7 @@ func _on_restart_requested() -> void:
 
 func _on_back_to_menu_requested() -> void:
 	print("[Main] Returning to menu")
-	get_tree().change_scene_to_file("res://scenes/ui/lobby.tscn")
+	UITheme.change_scene_faded("res://scenes/ui/lobby.tscn")
 
 
 
@@ -431,7 +431,7 @@ func _run_online_test() -> void:
 			dc.handle_defense_choice(true, 0)
 			_shot_png("p2_defense_shot.png")
 			_olog("auto-defended idx=0"))
-	await get_tree().change_scene_to_file("res://scenes/ui/lobby.tscn")
+	await UITheme.change_scene_faded("res://scenes/ui/lobby.tscn")
 	await get_tree().process_frame
 	nm.connect_online()
 	nm.join_room(code)

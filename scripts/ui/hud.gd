@@ -108,10 +108,18 @@ func _ready() -> void:
 	top_bar.set_anchors_preset(Control.PRESET_TOP_LEFT)  # scene had center-top anchors
 	top_bar.position = Vector2(BOARD_X, 6.0)
 	top_bar.size = Vector2(BOARD_SIZE, 64.0)
+	# ── Pulido: fondo semi-transparente redondeado (paleta Selva Atardecer) ──
+	var bar_style := StyleBoxFlat.new()
+	bar_style.bg_color = UITheme.BG_OVERLAY
+	bar_style.set_corner_radius_all(int(UITheme.RADIUS_MD))
+	bar_style.set_border_width_all(1)
+	bar_style.border_color = Color(UITheme.PRIMARY, 0.25)
+	top_bar.add_theme_stylebox_override("panel", bar_style)
 	top_bar.get_node("TurnLabel").horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	turn_label.add_theme_font_size_override("font_size", 20)
-	turn_label.add_theme_color_override("font_color", Color.WHITE)
-	turn_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	turn_label.add_theme_font_override("font", UITheme.font_title)
+	turn_label.add_theme_font_size_override("font_size", UITheme.FS_BODY)
+	turn_label.add_theme_color_override("font_color", UITheme.TEXT)
+	turn_label.add_theme_color_override("font_outline_color", UITheme.OUTLINE)
 	turn_label.add_theme_constant_override("outline_size", 6)
 	move_child(top_bar, get_child_count() - 1)  # draw above HistoryPanel
 	_connect_signals_components()  # Conectar señales de componentes
@@ -120,6 +128,18 @@ func _ready() -> void:
 	turn_overlay.visible = false
 	turn_overlay.position = Vector2(415, 284)
 	turn_overlay.size = Vector2(320, 80)
+	# ── TurnOverlay con estilo del theme ──
+	var overlay_style := StyleBoxFlat.new()
+	overlay_style.bg_color = UITheme.BG_OVERLAY
+	overlay_style.set_corner_radius_all(int(UITheme.RADIUS_LG))
+	overlay_style.set_border_width_all(2)
+	overlay_style.border_color = UITheme.PRIMARY
+	turn_overlay.add_theme_stylebox_override("panel", overlay_style)
+	turn_overlay_label.add_theme_font_override("font", UITheme.font_title)
+	turn_overlay_label.add_theme_font_size_override("font_size", UITheme.FS_H1)
+	turn_overlay_label.add_theme_color_override("font_color", UITheme.PRIMARY)
+	turn_overlay_label.add_theme_color_override("font_outline_color", UITheme.OUTLINE)
+	turn_overlay_label.add_theme_constant_override("outline_size", 8)
 	move_child(turn_overlay, get_child_count() - 1)
 	move_child(_waiting_overlay, get_child_count() - 1)
 
@@ -293,8 +313,11 @@ func _create_waiting_overlay() -> void:
 	_turn_indicator.position = Vector2(BOARD_X + 8.0, BOARD_Y + 4.0)
 	_turn_indicator.size = Vector2(200.0, 32.0)
 	_turn_indicator.text = "Your Turn"
-	_turn_indicator.add_theme_font_size_override("font_size", 16)
-	_turn_indicator.add_theme_color_override("font_color", Color(0.3, 1.0, 0.5, 0.9))
+	_turn_indicator.add_theme_font_override("font", UITheme.font_title)
+	_turn_indicator.add_theme_font_size_override("font_size", UITheme.FS_BODY)
+	_turn_indicator.add_theme_color_override("font_color", UITheme.SUCCESS)
+	_turn_indicator.add_theme_color_override("font_outline_color", UITheme.OUTLINE)
+	_turn_indicator.add_theme_constant_override("outline_size", 6)
 	_turn_indicator.visible = false
 	add_child(_turn_indicator)
 
@@ -470,6 +493,15 @@ func _update_waiting_overlay() -> void:
 	if is_instance_valid(_turn_indicator):
 		_turn_indicator.text = "Your Turn" if is_my_turn else ""
 		_turn_indicator.visible = is_my_turn
+		if is_my_turn:
+			_pulse_in(_turn_indicator)
+
+## Pop-in animado con bounce — feedback visual de cambio de estado
+func _pulse_in(node: Control, duration: float = 0.35) -> void:
+	node.pivot_offset = node.size / 2.0
+	node.scale = Vector2(0.6, 0.6)
+	var tw := create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(node, "scale", Vector2.ONE, duration)
 
 # ─── Placement label ───────────────────────────────────────────
 
@@ -750,5 +782,5 @@ func _show_game_over_panel(winner: int) -> void:
 	menu_btn.text = "Main Menu"
 	menu_btn.pressed.connect(func():
 		panel.queue_free()
-		get_tree().change_scene_to_file("res://scenes/ui/lobby.tscn"))
+		UITheme.change_scene_faded("res://scenes/ui/lobby.tscn"))
 	vbox.add_child(menu_btn)

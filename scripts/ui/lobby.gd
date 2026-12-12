@@ -211,18 +211,11 @@ func _stop_music() -> void:
 # ── UI Construction ────────────────────────────────────────────────────────
 
 func _build_ui() -> void:
-	# Semi-transparent center card so UI is readable over capybaras
-	var card := PanelContainer.new()
+	# Center card — sistema de diseño Bataz (paleta Selva Atardecer)
+	var card := UITheme.styled_panel(UITheme.RADIUS_LG)
 	card.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	card.position = Vector2(576.0 - 210.0, 324.0 - 270.0)
 	card.size = Vector2(420.0, 540.0)
-	var card_style := StyleBoxFlat.new()
-	card_style.bg_color = Color(0.06, 0.06, 0.10, 0.82)
-	card_style.corner_radius_top_left    = 16
-	card_style.corner_radius_top_right   = 16
-	card_style.corner_radius_bottom_left = 16
-	card_style.corner_radius_bottom_right = 16
-	card.add_theme_stylebox_override("panel", card_style)
 	add_child(card)
 	_ui_card = card
 
@@ -232,24 +225,22 @@ func _build_ui() -> void:
 	center.add_theme_constant_override("separation", 14)
 	card.add_child(center)
 
-	# Title
-	var title := Label.new()
-	title.text = "BATAZ"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 64)
+	# Title — bold, outline, animado
+	var title := UITheme.title_label("BATAZ", 64)
+	title.add_theme_color_override("font_color", UITheme.PRIMARY)
 	center.add_child(title)
 
 	var subtitle := Label.new()
 	subtitle.text = "Card-Driven Strategy"
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	subtitle.add_theme_font_size_override("font_size", 20)
+	subtitle.add_theme_font_size_override("font_size", UITheme.FS_H2)
+	subtitle.add_theme_color_override("font_color", UITheme.TEXT_DIM)
 	center.add_child(subtitle)
 
 	center.add_child(HSeparator.new())
 
-	# Local play button
-	var local_btn := Button.new()
-	local_btn.text = "Play Local (Hot-Seat)"
+	# Local play — botón PRIMARIO amber
+	var local_btn := UITheme.primary_button("▶  Play Local (Hot-Seat)")
 	local_btn.custom_minimum_size = Vector2(320, 72)
 	local_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	local_btn.add_theme_font_size_override("font_size", 22)
@@ -257,36 +248,31 @@ func _build_ui() -> void:
 	center.add_child(local_btn)
 	_main_buttons.append(local_btn)
 
-	# Online play button
+	# Online play
 	var online_btn := Button.new()
-	online_btn.text = "Play Online"
+	online_btn.text = "🌐  Play Online"
 	online_btn.custom_minimum_size = Vector2(320, 72)
 	online_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	online_btn.add_theme_font_size_override("font_size", 22)
 	online_btn.pressed.connect(_on_online_btn_pressed)
 	center.add_child(online_btn)
 	_main_buttons.append(online_btn)
 
-	var sep_howto := HSeparator.new()
-	center.add_child(sep_howto)
-	_main_buttons.append(sep_howto)
-
-	# How to Play button
+	# How to Play
 	var howto_btn := Button.new()
-	howto_btn.text = "How to Play"
+	howto_btn.text = "❓  How to Play"
 	howto_btn.custom_minimum_size = Vector2(320, 56)
 	howto_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	howto_btn.add_theme_font_size_override("font_size", 18)
+	howto_btn.add_theme_font_size_override("font_size", UITheme.FS_BODY)
 	howto_btn.pressed.connect(_on_howto_btn_pressed)
 	center.add_child(howto_btn)
 	_main_buttons.append(howto_btn)
 
-	# Settings button
+	# Settings
 	var settings_btn := Button.new()
-	settings_btn.text = "Settings"
+	settings_btn.text = "⚙  Settings"
 	settings_btn.custom_minimum_size = Vector2(320, 56)
 	settings_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	settings_btn.add_theme_font_size_override("font_size", 18)
+	settings_btn.add_theme_font_size_override("font_size", UITheme.FS_BODY)
 	settings_btn.pressed.connect(_on_settings_btn_pressed)
 	center.add_child(settings_btn)
 	_main_buttons.append(settings_btn)
@@ -298,6 +284,31 @@ func _build_ui() -> void:
 	_online_panel.visible = false
 	_online_panel.add_theme_constant_override("separation", 10)
 	center.add_child(_online_panel)
+
+	# Micro-interacciones + animación de entrada escalonada
+	_wire_button_feedback()
+	_animate_entrance()
+
+func _wire_button_feedback() -> void:
+	for btn in _main_buttons:
+		if btn is Button:
+			UITheme.hover_pulse(btn)
+
+func _animate_entrance() -> void:
+	# Card hace pop_in, botones entran en cascada
+	UITheme.pop_in(_ui_card, 0.4)
+	_ui_card.pivot_offset = _ui_card.size / 2.0
+	for i in _main_buttons.size():
+		var btn: Control = _main_buttons[i]
+		if not (btn is Button):
+			continue
+		btn.modulate.a = 0.0
+		btn.position.x += 30  # offset inicial (el parent re-layout lo corrige al animar)
+		var tw := create_tween().set_parallel(true)
+		tw.tween_interval(0.08 * i + 0.15)
+		tw.tween_property(btn, "modulate:a", 1.0, 0.3)
+		tw.tween_property(btn, "position:x", btn.position.x - 30.0, 0.3)\
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 	# Back button inside online panel
 	var back_btn := Button.new()
@@ -362,7 +373,7 @@ func _build_ui() -> void:
 func _on_local_btn_pressed() -> void:
 	_active = false
 	await _stop_music()
-	get_tree().change_scene_to_file("res://scenes/main.tscn")
+	UITheme.change_scene_faded("res://scenes/main.tscn")
 
 func _on_online_btn_pressed() -> void:
 	for btn in _main_buttons:
@@ -505,7 +516,7 @@ func _on_game_start(slot: int) -> void:
 	_status_label.text = "Starting game…"
 	_waiting_label.text = ""
 	await _stop_music()
-	get_tree().change_scene_to_file("res://scenes/main.tscn")
+	UITheme.change_scene_faded("res://scenes/main.tscn")
 	if _test_action:
 		NetworkManager.run_test_action()
 
