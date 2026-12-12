@@ -518,6 +518,7 @@ func _create_placement_label() -> void:
 # ─── Turn / phase handlers ─────────────────────────────────────
 
 func _on_turn_started(player: int) -> void:
+	print("[HUD-DBG] turn_started player=%d my_slot=%d" % [player, NetworkManager.my_player_slot])
 	# Defensive cleanup: never carry a dice popup into the next turn
 	_roll_panel.visible = false
 	_roll_in_progress = false
@@ -539,6 +540,10 @@ func _on_phase_changed(phase: TurnManager.Phase) -> void:
 		_info_panel.clear()
 	var is_my_turn := not NetworkManager.is_online \
 		or NetworkManager.my_player_slot == TurnManager.current_player
+	# DEBUG P2-buttons: confirmar is_my_turn y phase en cada phase_changed
+	print("[HUD-DBG] phase_changed phase=%s current=%d my_slot=%d online=%s → is_my_turn=%s" % [
+		phase, TurnManager.current_player, NetworkManager.my_player_slot,
+		NetworkManager.is_online, is_my_turn])
 	if is_my_turn:
 		match phase:
 			TurnManager.Phase.PLAY_CARD:
