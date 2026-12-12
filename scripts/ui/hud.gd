@@ -490,7 +490,9 @@ func _on_phase_changed(phase: TurnManager.Phase) -> void:
 			TurnManager.Phase.PLAY_CARD:
 				_action_panel.show_discard_pass()
 			TurnManager.Phase.RESOLVE_MOVEMENT:
-				_action_panel.show_done()
+				# "Done" cierra el movimiento; "Discard & Pass" renuncia al
+				# resto del turno — siempre disponible como opción legal.
+				_action_panel.show_done_and_discard()
 			TurnManager.Phase.END:
 				pass
 	_update_waiting_overlay()

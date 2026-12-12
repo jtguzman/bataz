@@ -69,6 +69,28 @@ func _run() -> void:
 		"Turno 2 (P2): P2 DEBE ver Discard & Pass (btn visible=%s)" % discard_btn.visible)
 	_check(action_panel.visible == true, "ActionPanel visible en turno de P2")
 
+	# ── P2 juega carta MOVEMENT → RESOLVE_MOVEMENT ──────────────────────────
+	# Fix reportado: "Discard & Pass" debe estar SIEMPRE disponible; durante
+	# el movimiento aparecen "Done" Y "Discard & Pass" juntos.
+	var done_btn: Button = action_panel.get_node("VBox/DoneBtn")
+	tm.on_card_played(CardType.Type.MOVEMENT)   # rola 1d4, phase=RESOLVE_MOVEMENT
+	await process_frame
+	_check(tm.phase == TurnManager.Phase.RESOLVE_MOVEMENT,
+		"Fase RESOLVE_MOVEMENT tras jugar MOVEMENT")
+	_check(done_btn.visible == true,
+		"RESOLVE_MOVEMENT: botón Done visible")
+	_check(discard_btn.visible == true,
+		"RESOLVE_MOVEMENT: Discard & Pass SIEMPRE disponible (visible=%s)" % discard_btn.visible)
+
+	# ── P2 agota puntos → Done → phase END → botones ocultos ────────────────
+	while tm.movement_points > 0:
+		tm.consume_movement_point()
+	tm.on_movement_done()
+	await process_frame
+	_check(tm.phase == TurnManager.Phase.END, "Fase END tras agotar movimiento")
+	_check(discard_btn.visible == false and done_btn.visible == false,
+		"END: sin botones de acción (el turno ya está cerrando)")
+
 	# ── P2 descarta y pasa → vuelta a P1 ────────────────────────────────────
 	tm.on_discard_and_pass()
 	tm.end_turn()

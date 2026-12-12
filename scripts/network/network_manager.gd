@@ -33,8 +33,11 @@ var _opponent_placement: Array = []  # Array of [x, y] pairs received from oppon
 # loguea estado del turno + visibilidad del botón).
 # Vive AQUÍ (autoload) porque main.gd carga después de game_start.
 var _test_mode: String = ""   # "host" | "join" | ""
+var _test_repro: bool = false
 var _test_room_code: String = ""
 var _test_log_path: String = ""
+var _repro_passes: int = 0
+var _repro_failures: PackedStringArray = []
 
 # ---------------------------------------------------------------------------
 # Online test harness (headless E2E repro del bug "P2 sin botón Discard & Pass")
@@ -49,9 +52,92 @@ func _ready() -> void:
 		elif a == "--onet-host":
 			_test_mode = "host"
 			_test_log_path = "user://p1_client.log"
+		elif a == "--onet-repro":
+			_test_log_path = "user://p2_client.log"
+			_run_button_repro.call_deferred()
 	if _test_mode != "":
 		_test_log("boot mode=%s code=%s" % [_test_mode, _test_room_code])
 		game_start.connect(_on_test_game_start)
+
+## Repro del bug "P2 sin botón Discard & Pass" corriendo en el boot REAL
+## del juego (los autoloads compilan bien aquí, a diferencia de --script).
+func _run_button_repro() -> void:
+	_repro_passes = 0
+	_repro_failures = []
+	var check := func(cond: bool, msg: String) -> void:
+		if cond:
+			_repro_passes += 1
+			print("PASS: " + msg)
+		else:
+			_repro_failures.append(msg)
+			print("FAIL: " + msg)
+
+	var sleep_frames := func(n: int) -> void:
+		for i in n:
+			await get_tree().process_frame
+
+	# Contexto online de P2, tal como lo deja la sesión real
+	var nm := self
+	nm.is_online = true
+	nm.my_player_slot = 2
+	var cs := get_tree().root.get_node("CardSystem")
+	var tm := get_tree().root.get_node("TurnManager")
+	cs.setup()
+
+	# Instanciar la escena real de juego (la misma que carga lobby.gd)
+	var main_scene: PackedScene = load("res://scenes/main.tscn")
+	print("[REPRO] main.tscn cargada: %s" % [str(main_scene != null)])
+	var main: Node = main_scene.instantiate()
+	get_tree().root.add_child(main)
+	print("[REPRO] main instanciada y agregada")
+	await sleep_frames.call(2)
+	print("[REPRO] 2 frames procesados")
+
+	var hud: Node = main.get_node("HUD")
+	print("[REPRO] HUD obtenido")
+	var action_panel: Node = hud.get_node("ActionPanel")
+	var discard_btn: Button = action_panel.get_node("VBox/DiscardPassBtn")
+	var done_btn: Button = action_panel.get_node("VBox/DoneBtn")
+
+	# Turno 1: P1 empieza
+	print("[REPRO] llamando tm.start_game()…")
+	tm.start_game()
+	await sleep_frames.call(2)
+	print("[REPRO] start_game completado (current=%d)" % tm.current_player)
+	check.call(discard_btn.visible == false, "Turno 1 (P1): P2 no ve Discard & Pass")
+
+	# Avance a P2 exactamente como END_TURN por relay
+	tm.on_discard_and_pass()
+	await sleep_frames.call(2)
+	tm.end_turn()
+	await sleep_frames.call(2)
+	check.call(tm.current_player == 2, "current_player == 2 tras END_TURN")
+	check.call(discard_btn.visible == true, "Turno 2 (P2): Discard & Pass visible")
+
+	# FIX REPORTADO: durante RESOLVE_MOVEMENT, "Done" Y "Discard & Pass" juntos
+	# (el movimiento entra por begin_movement_with_roll — on_card_played es
+	# no-op para MOVEMENT; así lo hace NetworkManager.send_movement_with_roll)
+	tm.begin_movement_with_roll(4)   # tirada fija: 4 puntos de movimiento
+	await sleep_frames.call(2)
+	check.call(tm.phase == TurnManager.Phase.RESOLVE_MOVEMENT, "Fase RESOLVE_MOVEMENT")
+	check.call(done_btn.visible == true, "RESOLVE_MOVEMENT: Done visible")
+	check.call(discard_btn.visible == true, "RESOLVE_MOVEMENT: Discard & Pass disponible")
+
+	# Agotar puntos → END → sin botones
+	while tm.movement_points > 0:
+		tm.consume_movement_point()
+	tm.on_movement_done()
+	await sleep_frames.call(2)
+	check.call(tm.phase == TurnManager.Phase.END, "Fase END tras movimiento")
+	check.call(discard_btn.visible == false and done_btn.visible == false, "END: sin botones")
+
+	if _repro_failures.is_empty():
+		print("REPRO_RESULT: ALL_PASS (%d checks)" % _repro_passes)
+		get_tree().quit(0)
+	else:
+		for f in _repro_failures:
+			print("REPRO_FAIL_SUMMARY: " + f)
+		get_tree().quit(1)
 		if _test_mode == "host":
 			# El lobby sin --bataz-autohost se queda en modo manual (headless
 			# no puede pulsar botones): el harness conecta y el lobby crea la
@@ -95,6 +181,32 @@ func _run_online_test_flow(slot: int) -> void:
 		await get_tree().create_timer(2.5).timeout
 		confirm_placement()
 		_test_log("p2 confirm sent (own dict size=%d)" % GameManager.placement_p2.size())
+		# ── Verificación del fix "Discard & Pass siempre disponible" ──────────
+		# Tras el finalize por relay (turn_started(1)), P2 juega MOVEMENT y el
+		# HUD debe mostrar Done + Discard & Pass juntos en RESOLVE_MOVEMENT.
+		await get_tree().create_timer(3.0).timeout
+		var tm := get_tree().root.get_node("TurnManager")
+		var scene := get_tree().current_scene
+		var hud: Node = scene.get_node_or_null("HUD") if scene else null
+		if hud == null:
+			_test_log("VERIFY_SKIP: no HUD en escena actual")
+		else:
+			var action_panel: Node = hud.get_node("ActionPanel")
+			var discard_btn: Button = action_panel.get_node("VBox/DiscardPassBtn")
+			var done_btn: Button = action_panel.get_node("VBox/DoneBtn")
+			_test_log("turn1 player=%d discard_btn=%s (esperado false, turno de P1)" % [
+				tm.current_player, discard_btn.visible])
+			tm.on_card_played(CardType.Type.MOVEMENT)
+			await get_tree().process_frame
+			await get_tree().process_frame
+			_test_log("movement_phase done_btn=%s discard_btn=%s (esperado true true)" % [
+				done_btn.visible, discard_btn.visible])
+			while tm.movement_points > 0:
+				tm.consume_movement_point()
+			tm.on_movement_done()
+			await get_tree().process_frame
+			_test_log("end_phase done_btn=%s discard_btn=%s (esperado false false)" % [
+				done_btn.visible, discard_btn.visible])
 		await get_tree().create_timer(14.0).timeout   # ~t+16.5: tras end_turn de P1
 		_test_log_state()
 		_test_log("TEST_WINDOW_DONE")
