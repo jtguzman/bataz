@@ -264,10 +264,12 @@ func connect_online() -> void:
 	if is_online and _client:
 		return
 	is_online = true
-	# Web (itch.io) → relay público en Railway con TLS; desktop → localhost
-	var default_url := "wss://bataz-relay-production.up.railway.app" if OS.has_feature("web") \
+	# Web (itch.io) → relay público en Railway con TLS; desktop → localhost.
+	# Sin ProjectSettings lookup: una setting relay_url=localhost en
+	# project.godot anulaba el default de web y el build de itch apuntaba
+	# a localhost (bug reportado).
+	var relay_url := "wss://bataz-relay-production.up.railway.app" if OS.has_feature("web") \
 		else "ws://localhost:5000"
-	var relay_url: String = ProjectSettings.get_setting("network/relay_url", default_url)
 	_client = load("res://network/relay_client.gd").new()
 	_client.url = relay_url
 	add_child(_client)

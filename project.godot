@@ -36,10 +36,6 @@ window/stretch/mode="canvas_items"
 
 enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg")
 
-[network]
-
-relay_url="ws://localhost:5000"
-
 [physics]
 
 3d/physics_engine="Jolt Physics"
