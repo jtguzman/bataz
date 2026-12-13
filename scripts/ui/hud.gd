@@ -49,6 +49,7 @@ var _selected_discard: Array[int] = []
 var _placement_player: int = 0
 var _placement_label: Label
 var _fullscreen_btn: Button
+var _flow_guide: FlowGuide
 
 # Scene-referenced components (instanciados en hud.tscn)
 @onready var _hand_panel: HandPanel = $HandPanel
@@ -100,6 +101,7 @@ func _ready() -> void:
 	_create_waiting_overlay()
 	_create_dice_roll_panel()
 	_create_fullscreen_button()
+	_create_flow_guide()
 	# Reposition TopBar over the board's decorative top border so the turn
 	# label (and P2's face-down cards) are actually visible; it was hidden
 	# because it sat underneath the HistoryPanel at (0,0).
@@ -185,6 +187,83 @@ func _toggle_fullscreen() -> void:
 	DisplayServer.window_set_mode(
 		DisplayServer.WINDOW_MODE_WINDOWED if is_full
 		else DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+# ─── FlowGuide (Action Guidance System) ────────────────────────
+
+## CTA contextual: dice al jugador su siguiente acción en ≤ 8 palabras.
+## Se actualiza desde los handlers existentes — sin flags duplicados.
+func _create_flow_guide() -> void:
+	_flow_guide = FlowGuide.new()
+	_flow_guide.position = Vector2(BOARD_X, 6.0 + 64.0 + 4.0)
+	_flow_guide.size = Vector2(BOARD_SIZE, 44.0)
+	add_child(_flow_guide)
+
+## Calcula el Step actual según el estado del juego y la UI.
+## Fuente única: señales y estado ya existentes — sin flags nuevos.
+func _update_flow_guide() -> void:
+	if _flow_guide == null or not is_instance_valid(_flow_guide):
+		return
+	if GameManager.state == GameManager.State.GAME_OVER:
+		_flow_guide.hide_guide()
+		return
+	if not NetworkManager.is_online and NetworkManager.my_player_slot != TurnManager.current_player \
+			and GameManager.state == GameManager.State.PLAYING:
+		# hot-seat: es el turno del otro jugador
+		_flow_guide.set_step(FlowGuide.Step.IDLE)
+		return
+	if NetworkManager.is_online and NetworkManager.my_player_slot != TurnManager.current_player:
+		_flow_guide.set_step(FlowGuide.Step.IDLE)
+		return
+
+	# Placement phase
+	if GameManager.state == GameManager.State.PLACEMENT_P1 \
+			or GameManager.state == GameManager.State.PLACEMENT_P2:
+		var count: int = GameManager.placement_p1.size() \
+			if _placement_player == 1 else GameManager.placement_p2.size()
+		if count < 6:
+			_flow_guide.set_step(FlowGuide.Step.PLACEMENT, "%d/6" % count)
+			return
+
+	# Fases de juego
+	match TurnManager.phase:
+		TurnManager.Phase.PLAY_CARD:
+			if _roll_in_progress:
+				_flow_guide.set_step(FlowGuide.Step.ROLL)
+			elif _pending_card_index >= 0:
+				_flow_guide.set_step(FlowGuide.Step.ATTACK_SELECT)
+			elif _hand_is_defense_only():
+				_flow_guide.set_step(FlowGuide.Step.DISCARD_ONLY)
+			else:
+				_flow_guide.set_step(FlowGuide.Step.PLAY_CARD)
+		TurnManager.Phase.RESOLVE_MOVEMENT:
+			if TurnManager.movement_points > 0:
+				_flow_guide.set_step(FlowGuide.Step.MOVEMENT,
+					"— %d pts" % TurnManager.movement_points)
+			else:
+				_flow_guide.set_step(FlowGuide.Step.MOVEMENT_DONE)
+		TurnManager.Phase.RESOLVE_ATTACK:
+			_flow_guide.set_step(FlowGuide.Step.ATTACK_TARGET)
+		TurnManager.Phase.RESOLVE_DEFENSE:
+			var defender := 2 if TurnManager.current_player == 1 else 1
+			if NetworkManager.my_player_slot == defender or not NetworkManager.is_online:
+				_flow_guide.set_step(FlowGuide.Step.DEFENSE)
+				_flow_guide.set_urgent(true)
+			else:
+				_flow_guide.set_step(FlowGuide.Step.IDLE)
+		TurnManager.Phase.END:
+			_flow_guide.set_step(FlowGuide.Step.IDLE)
+
+## true si la mano activa solo tiene DEFENSE (no jugable proactivamente)
+func _hand_is_defense_only() -> bool:
+	var slot: int = NetworkManager.my_player_slot if NetworkManager.is_online \
+		else TurnManager.current_player
+	var hand := CardSystem.get_hand(slot)
+	if hand.is_empty():
+		return false
+	for type in hand:
+		if type != CardType.Type.DEFENSE:
+			return false
+	return true
 
 # ─── Zone helpers ──────────────────────────────────────────────
 
@@ -529,6 +608,7 @@ func _on_turn_started(player: int) -> void:
 	if is_my_turn:
 		_action_panel.show_discard_pass()
 	_update_waiting_overlay()
+	_update_flow_guide()
 
 func _on_phase_changed(phase: TurnManager.Phase) -> void:
 	_set_all_action_buttons_hidden()
@@ -555,14 +635,17 @@ func _on_phase_changed(phase: TurnManager.Phase) -> void:
 			TurnManager.Phase.END:
 				pass
 	_update_waiting_overlay()
+	_update_flow_guide()
 
 func _on_movement_rolled(points: int) -> void:
 	_info_panel.show_points(points)
+	_update_flow_guide()
 	_history_panel.add_detail("  Rolled %d pts" % points)
 
 func _on_movement_points_changed(points_left: int) -> void:
 	if TurnManager.phase == TurnManager.Phase.RESOLVE_MOVEMENT:
 		_info_panel.show_points(points_left)
+	_update_flow_guide()
 
 func _on_defense_requested(_ap: Vector2i, _dp: Vector2i, die_sides: int) -> void:
 	var defender := 2 if TurnManager.current_player == 1 else 1
@@ -584,6 +667,7 @@ func _on_defense_requested(_ap: Vector2i, _dp: Vector2i, die_sides: int) -> void
 	move_child(_info_panel, get_child_count() - 1)
 	_info_panel.show_defense_request(defender, die_sides, _defense_card_index >= 0)
 	_waiting_overlay.visible = false
+	_update_flow_guide()
 
 func _on_defense_play_btn_pressed() -> void:
 	_info_panel.hide_defense_request()
