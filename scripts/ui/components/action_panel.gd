@@ -80,3 +80,46 @@ func show_done_and_discard() -> void:
 func show_placement_confirm() -> void:
 	hide_all_buttons()
 	placement_confirm_btn.visible = true
+
+# ═══════════════════════════════════════════════════════════════════════════
+# WIZARD — jerarquía visual del botón activo (AGS A4)
+# ═══════════════════════════════════════════════════════════════════════════
+
+## Resalta el botón de la acción esperada (borde amber + tamaño) y atenúa
+## los demás. El jugador distingue a simple vista dónde hacer clic.
+func set_wizard_focus(active: String) -> void:
+	var buttons := {
+		"discard": discard_pass_btn,
+		"done": done_btn,
+		"placement": placement_confirm_btn,
+	}
+	for key in buttons:
+		var btn: Button = buttons[key]
+		if not btn.visible:
+			continue
+		if key == active:
+			_apply_wizard_style(btn, true)
+			btn.pivot_offset = btn.size / 2.0
+			btn.scale = Vector2(1.08, 1.08)
+		else:
+			_apply_wizard_style(btn, false)
+			btn.modulate.a = 0.55
+			btn.scale = Vector2.ONE
+
+## Borde amber 3px para el botón activo; tenue para el resto
+func _apply_wizard_style(btn: Button, active: bool) -> void:
+	var style := StyleBoxFlat.new()
+	style.bg_color = UITheme.PRIMARY if active else UITheme.BG_RAISED
+	style.set_corner_radius_all(int(UITheme.RADIUS_MD))
+	style.set_border_width_all(3 if active else 1)
+	style.border_color = UITheme.BG_DEEP if active else UITheme.PRIMARY_DARK
+	style.content_margin_left = 20
+	style.content_margin_right = 20
+	style.content_margin_top = 10
+	style.content_margin_bottom = 10
+	btn.add_theme_stylebox_override("normal", style)
+	btn.add_theme_stylebox_override("hover", style)
+	btn.add_theme_color_override("font_color",
+		UITheme.BG_DEEP if active else UITheme.TEXT_DIM)
+	btn.modulate.a = 1.0 if active else 0.55
+	btn.scale = Vector2.ONE

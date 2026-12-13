@@ -50,6 +50,8 @@ var _placement_player: int = 0
 var _placement_label: Label
 var _fullscreen_btn: Button
 var _flow_guide: FlowGuide
+var _phase_stepper: HBoxContainer
+var _stepper_cells: Array[PanelContainer] = []
 
 # Scene-referenced components (instanciados en hud.tscn)
 @onready var _hand_panel: HandPanel = $HandPanel
@@ -102,6 +104,7 @@ func _ready() -> void:
 	_create_dice_roll_panel()
 	_create_fullscreen_button()
 	_create_flow_guide()
+	_create_phase_stepper()
 	# Reposition TopBar over the board's decorative top border so the turn
 	# label (and P2's face-down cards) are actually visible; it was hidden
 	# because it sat underneath the HistoryPanel at (0,0).
@@ -187,6 +190,68 @@ func _toggle_fullscreen() -> void:
 	DisplayServer.window_set_mode(
 		DisplayServer.WINDOW_MODE_WINDOWED if is_full
 		else DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+# ─── Phase stepper (AGS A2) ────────────────────────────────────
+
+## Chips [1 CARTA] → [2 ACCIÓN] → [3 FIN] en el TopBar: la fase actual
+## resaltada amber, completadas en verde, futuras en gris tenue.
+func _create_phase_stepper() -> void:
+	_phase_stepper = HBoxContainer.new()
+	_phase_stepper.add_theme_constant_override("separation", 6)
+	var names := ["1 CARTA", "2 ACCIÓN", "3 FIN"]
+	for i in 3:
+		var cell := PanelContainer.new()
+		var style := StyleBoxFlat.new()
+		style.set_corner_radius_all(6)
+		style.content_margin_left = 8
+		style.content_margin_right = 8
+		style.content_margin_top = 3
+		style.content_margin_bottom = 3
+		cell.add_theme_stylebox_override("panel", style)
+		var lbl := Label.new()
+		lbl.text = names[i]
+		lbl.add_theme_font_override("font", UITheme.font_title)
+		lbl.add_theme_font_size_override("font_size", 11)
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cell.add_child(lbl)
+		_phase_stepper.add_child(cell)
+		_stepper_cells.append(cell)
+	# Insertar entre TurnLabel y TopHand dentro del TopBar
+	$TopBar.add_child(_phase_stepper)
+	$TopBar.move_child(_phase_stepper, 1)
+	_phase_stepper.visible = false  # visible cuando empieza el juego
+
+func _update_phase_stepper(phase: TurnManager.Phase) -> void:
+	if _phase_stepper == null:
+		return
+	_phase_stepper.visible = GameManager.state == GameManager.State.PLAYING \
+		or GameManager.state == GameManager.State.GAME_OVER
+	var mid_label := "DEFENSA" if phase == TurnManager.Phase.RESOLVE_DEFENSE else "2 ACCIÓN"
+	var states := []  # [done, active, done, active, done, active] por chip
+	match phase:
+		TurnManager.Phase.PLAY_CARD:
+			states = ["future", "active", "future"]
+		TurnManager.Phase.RESOLVE_MOVEMENT, TurnManager.Phase.RESOLVE_ATTACK, TurnManager.Phase.RESOLVE_DEFENSE:
+			states = ["done", "active", "future"]
+		TurnManager.Phase.END:
+			states = ["done", "done", "active"]
+	for i in 3:
+		var cell := _stepper_cells[i]
+		var style := cell.get_theme_stylebox("panel") as StyleBoxFlat
+		var lbl: Label = cell.get_child(0)
+		match states[i]:
+			"done":
+				style.bg_color = Color(UITheme.SUCCESS, 0.25)
+				lbl.text = "✓ " + lbl.text.trim_prefix("✓ ")
+				lbl.add_theme_color_override("font_color", UITheme.SUCCESS)
+			"active":
+				style.bg_color = UITheme.PRIMARY
+				lbl.text = mid_label if i == 1 else lbl.text.trim_prefix("✓ ")
+				lbl.add_theme_color_override("font_color", UITheme.BG_DEEP)
+			"future":
+				style.bg_color = UITheme.BG_RAISED
+				lbl.text = lbl.text.trim_prefix("✓ ")
+				lbl.add_theme_color_override("font_color", UITheme.TEXT_DISABLED)
 
 # ─── FlowGuide (Action Guidance System) ────────────────────────
 
@@ -618,6 +683,7 @@ func _on_phase_changed(phase: TurnManager.Phase) -> void:
 	# alone on END/RESOLVE_DEFENSE so attack results can fade naturally.
 	if phase == TurnManager.Phase.PLAY_CARD or phase == TurnManager.Phase.RESOLVE_MOVEMENT:
 		_info_panel.clear()
+	_update_phase_stepper(phase)
 	var is_my_turn := not NetworkManager.is_online \
 		or NetworkManager.my_player_slot == TurnManager.current_player
 	# DEBUG P2-buttons: confirmar is_my_turn y phase en cada phase_changed

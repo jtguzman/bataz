@@ -16,6 +16,10 @@ var highlight_attack_cells: Array[Vector2i] = []
 var selected_cell: Vector2i = Vector2i(-1, -1)
 var highlight_placement_cells: Array[Vector2i] = []
 
+# Pulso de highlights (AGS A3) — _process acumula tiempo y fuerza redraw
+# solo cuando hay highlights activos (sin costo cuando el board está quieto)
+var _pulse_time: float = 0.0
+
 var pawn_nodes: Dictionary = {}
 var dying_count: int = 0
 
@@ -162,13 +166,32 @@ func _draw() -> void:
 			Rect2(0.0, 0.0, 1024.0, 1024.0)
 		)
 	for pos in highlight_move_cells:
-		draw_rect(Rect2(pos.x * CELL_SIZE, pos.y * CELL_SIZE, CELL_SIZE, CELL_SIZE), COLOR_MOVE_HIGHLIGHT)
+		# Pulso cíclico (AGS A3): distingue el highlight de movimiento del
+		# placement zone (estático) — alpha oscila 0.25↔0.45 a ~0.8 Hz
+		var move_alpha := 0.35 + 0.10 * sin(_pulse_time * TAU * 0.8)
+		draw_rect(Rect2(pos.x * CELL_SIZE, pos.y * CELL_SIZE, CELL_SIZE, CELL_SIZE),
+			Color(1.0, 1.0, 0.0, move_alpha))
 	for pos in highlight_attack_cells:
-		draw_rect(Rect2(pos.x * CELL_SIZE, pos.y * CELL_SIZE, CELL_SIZE, CELL_SIZE), COLOR_ATTACK_HIGHLIGHT)
+		# Pulso rojo más rápido para targets de ataque
+		var atk_alpha := 0.45 + 0.12 * sin(_pulse_time * TAU * 1.2)
+		draw_rect(Rect2(pos.x * CELL_SIZE, pos.y * CELL_SIZE, CELL_SIZE, CELL_SIZE),
+			Color(1.0, 0.2, 0.2, atk_alpha))
 	for pos in highlight_placement_cells:
 		draw_rect(Rect2(pos.x * CELL_SIZE, pos.y * CELL_SIZE, CELL_SIZE, CELL_SIZE), COLOR_PLACEMENT_ZONE)
 	if selected_cell != Vector2i(-1, -1):
-		draw_rect(Rect2(selected_cell.x * CELL_SIZE, selected_cell.y * CELL_SIZE, CELL_SIZE, CELL_SIZE), COLOR_SELECTED)
+		# Anillo animado en el peón seleccionado (en vez de rect plano)
+		var center := Vector2(
+			selected_cell.x * CELL_SIZE + CELL_SIZE / 2.0,
+			selected_cell.y * CELL_SIZE + CELL_SIZE / 2.0)
+		var ring_r := CELL_SIZE * 0.42 + 2.0 * sin(_pulse_time * TAU * 0.6)
+		draw_arc(center, ring_r, 0.0, TAU, 32, COLOR_SELECTED, 3.0, true)
+
+func _process(delta: float) -> void:
+	# AGS A3: pulso de highlights — redraw solo si hay algo que animar
+	var has_highlights := not highlight_move_cells.is_empty() 		or not highlight_attack_cells.is_empty() 		or selected_cell != Vector2i(-1, -1)
+	if has_highlights:
+		_pulse_time += delta
+		queue_redraw()
 
 func _input(event: InputEvent) -> void:
 	if GameManager.state == GameManager.State.GAME_OVER:
