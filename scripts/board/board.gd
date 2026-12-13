@@ -20,6 +20,10 @@ var highlight_placement_cells: Array[Vector2i] = []
 # solo cuando hay highlights activos (sin costo cuando el board está quieto)
 var _pulse_time: float = 0.0
 
+## Vista rotada 180° (online P2 / hot-seat flip): los pawns nuevos
+## contra-rota su sprite para quedar derechos en la vista del dueño.
+var flipped: bool = false
+
 var pawn_nodes: Dictionary = {}
 var dying_count: int = 0
 
@@ -54,6 +58,8 @@ func _spawn_pawn(board_pos: Vector2i, team: int) -> void:
 	pawn.board_pos = board_pos
 	pawn.pawn_color = Color("#4A90D9") if team == 1 else Color("#E05252")
 	pawn.position = get_cell_center(board_pos)
+	if flipped:
+		pawn.rotation_degrees = 180.0  # contra-rotación: sprite derecho
 	add_child(pawn)
 	pawn_nodes[board_pos] = pawn
 
