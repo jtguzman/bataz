@@ -10,14 +10,16 @@ var discard_pile: Array[CardType.Type] = []
 var hand_p1: Array[CardType.Type] = []
 var hand_p2: Array[CardType.Type] = []
 
+const HAND_SIZE := 3  # cartas en mano por jugador
+
 func setup() -> void:
 	_build_deck()
 	draw_pile.shuffle()
 	hand_p1.clear()
 	hand_p2.clear()
-	for i in 4:
+	for i in HAND_SIZE:
 		hand_p1.append(_draw_one())
-	for i in 4:
+	for i in HAND_SIZE:
 		hand_p2.append(_draw_one())
 	hand_changed.emit(1, hand_p1.duplicate())
 	hand_changed.emit(2, hand_p2.duplicate())
@@ -67,8 +69,8 @@ func discard_and_refill(player: int) -> void:
 	for card in hand:
 		discard_pile.append(card)
 	hand.clear()
-	_ensure_drawable(4)
-	for i in 4:
+	_ensure_drawable(HAND_SIZE)
+	for i in HAND_SIZE:
 		hand.append(_draw_one())
 	_set_hand(player, hand)
 	hand_changed.emit(player, hand.duplicate())

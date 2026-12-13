@@ -698,8 +698,17 @@ func _on_phase_changed(phase: TurnManager.Phase) -> void:
 				# "Done" cierra el movimiento; "Discard & Pass" renuncia al
 				# resto del turno — siempre disponible como opción legal.
 				_action_panel.show_done_and_discard()
+			TurnManager.Phase.RESOLVE_ATTACK:
+				# Renunciar al ataque (sin declarar objetivo) y pasar es
+				# legal — Discard & Pass SIEMPRE está disponible.
+				_action_panel.show_discard_pass()
 			TurnManager.Phase.END:
 				pass
+		# Wizard (AGS A4): jerarquía visual del botón esperado por fase
+		if phase == TurnManager.Phase.RESOLVE_MOVEMENT:
+			_action_panel.set_wizard_focus("done")
+		elif phase == TurnManager.Phase.PLAY_CARD 				or phase == TurnManager.Phase.RESOLVE_ATTACK:
+			_action_panel.set_wizard_focus("discard")
 	_update_waiting_overlay()
 	_update_flow_guide()
 
@@ -847,6 +856,7 @@ func update_placement_count(n: int) -> void:
 	_placement_label.text = "Player %d — Place your pieces (%d/6)" % [_placement_player, n]
 	if n == 6:
 		_action_panel.show_placement_confirm()
+		_action_panel.set_wizard_focus("placement")
 	else:
 		_action_panel.hide_all_buttons()
 
